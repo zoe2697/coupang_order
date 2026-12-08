@@ -6,6 +6,7 @@ import streamlit as st
 
 st.set_page_config(page_title='쿠팡 매입 확인',page_icon='📦',layout='wide')
 st.title('쿠팡 매입 확인')
+st.caption('버전 1208 · 단가 표시 / 표 너비 자동 맞춤')
 st.caption('통합 서식 1개 업로드 · 원본 RAW 모든 행 합산 · 센터 및 SKU 매핑 검증 · 이력 저장 없음')
 
 @st.cache_data(show_spinner=False)
@@ -335,7 +336,7 @@ with t1:
     st.subheader('품목별 발주 · 입고 차이')
     statuses=sorted(orders_view['매입상태'].dropna().unique())
     status_filter=st.multiselect('매입상태 필터',statuses,default=[s for s in statuses if s!='매입 완료'])
-    st.dataframe(orders_view[orders_view['매입상태'].isin(status_filter)].drop(columns=['그룹']),hide_index=True,use_container_width=True)
+    st.dataframe(orders_view[orders_view['매입상태'].isin(status_filter)].drop(columns=['그룹']),hide_index=True,use_container_width=False)
 with t2:
     st.subheader('① Sales Report 발주목록')
     st.metric('발주 총금액',f'{order_sum:,.0f}원')
@@ -345,7 +346,7 @@ with t2:
     # 발주 날짜별 원본을 별도로 표시하되 기간 전체 매입상태를 유지합니다.
     order_lines=selected_sales[selected_sales['예정일'].dt.date.isin(selected_order_dates)].copy()
     if center!='전체 센터':order_lines=order_lines[order_lines['센터명']==center]
-    st.dataframe(order_lines[['예정일','센터명','ME코드','제품명','발주수량','발주금액']].rename(columns={'예정일':'입고예정일','제품명':'품목명'}),hide_index=True,use_container_width=True)
+    st.dataframe(order_lines[['예정일','센터명','ME코드','제품명','발주수량','발주금액']].rename(columns={'예정일':'입고예정일','제품명':'품목명'}),hide_index=True,use_container_width=False)
     st.caption(f'표시 발주금액 {order_lines["발주금액"].sum():,.0f}원 / 선택 센터 기간 전체 {order_sum:,.0f}원')
     st.subheader('② RAW 실제 입고 상세내역')
     st.metric('기간 RAW 전체 입고금액',f'{raw_sum:,.0f}원')
@@ -391,8 +392,11 @@ with t2:
     order_index=merged.set_index('그룹')
     grouped['발주금액']=grouped['연결그룹'].map(order_index['발주금액'])
     grouped['금액 차이']=grouped['연결그룹'].map(order_index['금액차이'])
-    base_cols=['입고일','연결입고예정일','센터명','센터코드','SKU번호','ME코드','SKU명',
-               '발주수량','입고수량','수량 차이','입고금액','원본행수']
+    grouped['발주단가']=grouped['발주금액'].div(grouped['발주수량'].where(grouped['발주수량']!=0))
+    grouped['입고단가']=grouped['입고금액'].div(grouped['입고수량'].where(grouped['입고수량']!=0))
+    grouped['단가 차이']=grouped['입고단가']-grouped['발주단가']
+    base_cols=['입고일','연결입고예정일','센터명','센터코드','ME코드','SKU명',
+               '발주수량','입고수량','수량 차이','입고단가','입고금액']
     done=grouped[grouped['품목매입상태']=='매입 완료'].copy()
     pending=grouped[grouped['품목매입상태'].isin(['미입고','발주 미연결'])].copy()
     differences=grouped[~grouped['품목매입상태'].isin(['매입 완료','미입고','발주 미연결'])].copy()
@@ -420,22 +424,19 @@ with t2:
         view=frame[cols].copy()
         for col in ['입고일','연결입고예정일']:
             view[col]=pd.to_datetime(view[col],errors='coerce').dt.strftime('%Y-%m-%d').fillna('—')
-        numeric=[c for c in ['발주수량','입고수량','수량 차이','입고금액','원본행수','발주금액','금액 차이','동일 SKU 기간 발주수량(참고)'] if c in view]
+        numeric=[c for c in ['발주수량','입고수량','수량 차이','입고금액','원본행수','발주금액','금액 차이','동일 SKU 기간 발주수량(참고)','발주단가','입고단가','단가 차이'] if c in view]
         for c in numeric: view[c]=pd.to_numeric(view[c],errors='coerce')
         def color_diff(v):
             return 'color: #c62828' if pd.notna(v) and v<0 else 'color: #1565c0' if pd.notna(v) and v>0 else ''
-        styled=view.style.format({c:('{:+,.0f}' if c in ['수량 차이','금액 차이'] else '{:,.0f}') for c in numeric},na_rep='—')
-        for c in ['수량 차이','금액 차이']:
+        styled=view.style.format({c:('{:+,.2f}' if c=='단가 차이' else '{:,.2f}' if c in ['발주단가','입고단가'] else '{:+,.0f}' if c in ['수량 차이','금액 차이'] else '{:,.0f}') for c in numeric},na_rep='—')
+        for c in ['수량 차이','금액 차이','단가 차이']:
             if c in view:
                 if hasattr(styled, "map"):
                     styled=styled.map(color_diff,subset=[c])
                 else:
                     styled=styled.applymap(color_diff,subset=[c])
-        st.dataframe(styled,hide_index=True,use_container_width=True,column_config={
-            'SKU명':st.column_config.TextColumn(width='large'),
-            '센터코드':st.column_config.TextColumn(width='small'),
-            'SKU번호':st.column_config.TextColumn(width='small'),
-            'ME코드':st.column_config.TextColumn(width='medium')})
+        # Fit columns to actual displayed content, without stretching to container width.
+        st.dataframe(styled,hide_index=True,use_container_width=False)
     a,b,c=st.tabs([f'매입완료 ({len(done):,})',f'미입고 · 발주 외 입고 ({len(pending):,})',f'수량 · 금액 차이 ({len(differences):,})'])
     with a:
         show_detail(done,base_cols)
@@ -452,14 +453,15 @@ with t2:
         if mode=='수량 차이만': differences=differences[q & ~m]
         elif mode=='금액 차이만': differences=differences[~q & m]
         elif mode=='수량·금액 모두 차이': differences=differences[q & m]
-        show_detail(differences,base_cols+['발주금액','금액 차이','품목매입상태','매칭방식'])
+        show_detail(differences,base_cols[:-2]+['발주단가','입고단가','단가 차이','발주금액','입고금액','금액 차이','품목매입상태','매칭방식'])
+        st.caption('발주단가는 연결 발주 그룹 전체 기준, 입고단가는 표시 행의 실제 입고금액 ÷ 입고수량 기준입니다. 수량이 0이면 단가는 공란으로 표시합니다.')
     st.caption('수량 차이와 금액 차이는 연결 발주 그룹 전체 누적 기준입니다. 분할입고 시 발주수량 및 차이는 반복 표시되므로 합산하지 않습니다. 입고수량·입고금액은 표시 행의 실제 입고 기준입니다. 미연결 행의 발주수량 및 차이는 미확정으로 공란 표시합니다. 미입고는 RAW 날짜 필터와 무관하게 표시합니다. 탭 건수는 표시 행 기준입니다.')
 
 with t3:
     st.subheader('발주 미연결 / 센터·SKU 매핑 확인')
     issues=raw_view[raw_view['매칭상태']!='발주 연결'].copy()
     st.metric('미연결 RAW 입고금액',f'{issues["입고금액"].sum():,.0f}원')
-    st.dataframe(issues[['입고/반출시각','센터코드','센터명','SKU번호','SKU명','입고수량','입고금액','매칭상태']],hide_index=True,use_container_width=True)
+    st.dataframe(issues[['입고/반출시각','센터코드','센터명','SKU명','입고수량','입고금액','매칭상태']],hide_index=True,use_container_width=False)
     st.caption('입고가 발주 조회기간보다 이전 발주에 속하는 경우도 미연결로 나타날 수 있습니다. 이를 곧바로 발주 외 입고로 확정하지 않습니다.')
 
 buf=io.BytesIO()
