@@ -364,6 +364,37 @@ if not receipt.empty:
 else:
     receipt=pd.DataFrame(columns=list(selected_raw.columns)+['연결입고예정일','연결그룹','매칭방식','매칭상태','품목매입상태'])
 
+# 매핑 불확실 건은 최종 매입 판정과 분리 (원본 합계는 유지).
+valid_me=set(products['ME코드'])
+known_centers=set(centers['센터명'])
+review_groups=set()
+review_reasons={}
+for it in items:
+    codes=set(it['ME코드'].split(', '))
+    reasons=[]
+    if codes-valid_me: reasons.append('ME코드 미등록')
+    if it['센터명'] not in known_centers: reasons.append('센터 미등록')
+    if it['SKU집합'] & set(shared_sku.index): reasons.append('SKU 복수 ME 매핑')
+    if reasons:
+        review_groups.add(it['그룹']); review_reasons[it['그룹']]=' / '.join(reasons)
+# RAW 매핑 오류와 연결된 발주도 함께 검증 대상으로 이동.
+for _,r in receipt.iterrows():
+    if r['매핑상태']!='정상' or r['매칭상태']=='복수 발주 후보':
+        if pd.notna(r['연결그룹']):
+            review_groups.add(r['연결그룹']); review_reasons[r['연결그룹']]=r['매핑상태'] if r['매핑상태']!='정상' else r['매칭상태']
+        # 미연결 오류 RAW와 동일 품목명 또는 후보 코드인 미완료 발주만 보류.
+        for it in items:
+            if it['센터명'] not in r['센터후보'] or it['입고수량']>=it['발주수량']: continue
+            if not 0 <= (r['입고일']-it['입고예정일']).days <= 7: continue
+            if set(r['ME후보']) & set(it['ME코드'].split(', ')) or (norm(r.get('SKU명','')) and norm(r.get('SKU명','')) in [norm(n) for n in it['품목명'].split(' / ')]):
+                review_groups.add(it['그룹']); review_reasons[it['그룹']]='RAW 상품 매핑 확인 필요'
+merged.loc[merged['그룹'].isin(review_groups),'매입상태']='매핑 확인 필요'
+receipt['매핑검증사유']=receipt['매핑상태'].where(receipt['매핑상태']!='정상','')
+mask=receipt['연결그룹'].isin(review_groups)
+receipt.loc[mask,'매핑검증사유']=receipt.loc[mask,'연결그룹'].map(review_reasons)
+receipt.loc[receipt['매칭상태']=='복수 발주 후보','매핑검증사유']='복수 발주 후보'
+receipt.loc[receipt['매핑검증사유']!='','품목매입상태']='매핑 확인 필요'
+
 st.caption(f'입고예정일 {order_start} ~ {order_end} / RAW 실제 입고일 {receipt_start} ~ {receipt_end} (자동) · 센터별 날짜 우선 연결 후 인접 예정일의 수량 일치 우선 재배정')
 centers_available=sorted(set(selected_sales['센터명'].dropna()) | set(selected_raw['센터명'].dropna()))
 center=st.selectbox('센터 선택',['전체 센터']+centers_available)
@@ -392,9 +423,13 @@ st.caption(f'발주 미연결 RAW 금액 {unmatched_sum:,.0f}원 · 기간 차�
 t1,t2,t3=st.tabs(['① 기간별 매입 현황','② 센터별 발주 · RAW 상세','③ 매핑 검증'])
 with t1:
     st.subheader('품목별 발주 · 입고 차이')
-    statuses=sorted(orders_view['매입상태'].dropna().unique())
+    statuses=sorted(set(orders_view['매입상태'].dropna())-{'매핑 확인 필요'})
     status_filter=st.multiselect('매입상태 필터',statuses,default=[s for s in statuses if s!='매입 완료'])
     compact_dataframe(orders_view[orders_view['매입상태'].isin(status_filter)].drop(columns=['그룹']),hide_index=True,use_container_width=True)
+    review_count=int(orders_view['그룹'].isin(review_groups).sum())
+    raw_review_count=int((raw_view['매핑검증사유']!='').sum())
+    if review_count or raw_review_count:
+        st.warning(f'매핑 확인 필요: 발주 그룹 {review_count}건 / RAW 원본 {raw_review_count}행. 실제 미입고·발주 외 입고 확정 전 ③ 매핑 검증 탭을 확인하세요.')
 with t2:
     st.subheader('① Sales Report 발주목록')
     st.metric('발주 총금액',f'{order_sum:,.0f}원')
@@ -421,6 +456,8 @@ with t2:
     selected_groups=filtered['연결그룹'].dropna().unique()
     linked=raw_view[raw_view['연결그룹'].isin(selected_groups)].copy()
     unlinked=filtered[filtered['연결그룹'].isna()].copy()
+    linked=linked[linked['매핑검증사유']=='']
+    unlinked=unlinked[unlinked['매핑검증사유']=='']
     rows=[]
     order_index=merged.set_index('그룹')
     for gid,g in linked.groupby('연결그룹'):
@@ -520,9 +557,14 @@ with t2:
 
 with t3:
     st.subheader('발주 미연결 / 센터·SKU 매핑 확인')
-    issues=raw_view[raw_view['매칭상태']!='발주 연결'].copy()
-    st.metric('미연결 RAW 입고금액',f'{issues["입고금액"].sum():,.0f}원')
-    compact_dataframe(issues[['입고/반출시각','센터코드','센터명','SKU명','입고수량','입고금액','매칭상태']],hide_index=True,use_container_width=True)
+    issues=raw_view[raw_view['매핑검증사유']!=''].copy()
+    review_orders=orders_view[orders_view['그룹'].isin(review_groups)].copy()
+    review_orders['검증사유']=review_orders['그룹'].map(review_reasons)
+    st.markdown('**발주 품목 매핑 확인**')
+    compact_dataframe(review_orders.drop(columns=['그룹']),hide_index=True,use_container_width=True)
+    st.markdown('**RAW 상품·센터 매핑 확인**')
+    st.metric('매핑 검증 RAW 입고금액',f'{issues["입고금액"].sum():,.0f}원')
+    compact_dataframe(issues[['입고/반출시각','센터코드','센터명','SKU번호','ME코드','SKU명','입고수량','입고금액','매핑검증사유']],hide_index=True,use_container_width=True)
     st.caption('입고가 발주 조회기간보다 이전 발주에 속하는 경우도 미연결로 나타날 수 있습니다. 이를 곧바로 발주 외 입고로 확정하지 않습니다.')
 
 buf=io.BytesIO()
@@ -530,5 +572,6 @@ with pd.ExcelWriter(buf,engine='openpyxl') as writer:
     orders_view.drop(columns=['그룹']).to_excel(writer,sheet_name='기간별 품목 대조',index=False)
     selected_sales[['예정일','센터명','ME코드','제품명','발주수량','발주금액']].to_excel(writer,sheet_name='Sales Report 발주',index=False)
     receipt[['입고/반출시각','연결입고예정일','센터명','센터코드','SKU번호','SKU명','ME코드','입고수량','입고금액','매칭방식','매칭상태','품목매입상태']].to_excel(writer,sheet_name='RAW 원본 대조',index=False)
-    raw_view[raw_view['매칭상태']!='발주 연결'][['입고/반출시각','센터코드','SKU번호','SKU명','입고수량','입고금액','매칭상태']].to_excel(writer,sheet_name='매핑 확인 필요',index=False)
+    issues[['입고/반출시각','센터코드','SKU번호','SKU명','입고수량','입고금액','매핑검증사유']].to_excel(writer,sheet_name='매핑 확인 필요',index=False)
+    review_orders.drop(columns=['그룹']).to_excel(writer,sheet_name='발주 매핑 확인',index=False)
 st.download_button('매입 확인 결과 엑셀 다운로드',data=buf.getvalue(),file_name=f'쿠팡_매입확인_{order_start}_{order_end}.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
