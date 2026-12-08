@@ -412,32 +412,37 @@ with t2:
     selected_raw_dates=st.multiselect('RAW 실제 입고일 필터',date_options_raw,default=date_options_raw)
     filtered=raw_view[raw_view['입고일'].dt.date.isin(selected_raw_dates)].copy()
     st.caption(f'선택 날짜 RAW 전체 금액 {raw_view.loc[raw_view["입고일"].dt.date.isin(selected_raw_dates),"입고금액"].sum():,.0f}원')
-    # 표시 목적의 일자별 합산. 판정은 연결된 입고예정일의 전체 RAW 수량으로 수행합니다.
-    if not filtered.empty:
-        filtered['입고일']=pd.to_datetime(filtered['입고/반출시각'],errors='coerce').dt.normalize()
-        group_cols=['입고일','센터명','SKU번호','SKU명','ME코드','연결입고예정일','연결그룹','매칭방식']
-        def unique_join(values):
-            return ', '.join(dict.fromkeys(x for x in values.map(clean) if x))
-        grouped=filtered.groupby(group_cols,dropna=False,as_index=False).agg(
-            센터코드=('센터코드',unique_join),
-            매칭상태=('매칭상태',unique_join),
-            입고수량=('입고수량','sum'),입고금액=('입고금액','sum'),원본행수=('_raw_id','size'))
-        status_map={r['그룹']:r['매입상태'] for r in records}
-        grouped['품목매입상태']=grouped['연결그룹'].map(status_map).fillna('발주 미연결')
-        grouped['입고일']=grouped['입고일'].dt.date
-        grouped['연결입고예정일']=pd.to_datetime(grouped['연결입고예정일']).dt.date
-        grouped['발주수량']=grouped['연결그룹'].map(merged.set_index('그룹')['발주수량'])
-        grouped['연결 누적 입고수량']=grouped['연결그룹'].map(merged.set_index('그룹')['입고수량'])
-        grouped=grouped[['입고일','연결입고예정일','센터명','센터코드','SKU번호','SKU명','ME코드','발주수량','입고수량','연결 누적 입고수량','입고금액','원본행수','매칭방식','매칭상태','품목매입상태','연결그룹']]
-        grouped=grouped.sort_values(['입고일','센터명','SKU명','ME코드'])
-    else:
-        grouped=pd.DataFrame(columns=['입고일','연결입고예정일','센터명','센터코드','SKU번호','SKU명','ME코드','발주수량','입고수량','연결 누적 입고수량','입고금액','원본행수','매칭방식','매칭상태','품목매입상태','연결그룹'])
+    # 날짜 필터는 발주 그룹 선택에만 적용하고 선택된 그룹의 전체 입고를 합산합니다.
+    def unique_join(values):
+        return ', '.join(dict.fromkeys(x for x in values.map(clean) if x))
+    def date_join(values):
+        return ', '.join(sorted({pd.Timestamp(v).strftime('%Y-%m-%d') for v in values if pd.notna(v)}))
+    cols=['입고일','연결입고예정일','센터명','센터코드','SKU번호','SKU명','ME코드','발주수량','입고수량','연결 누적 입고수량','입고금액','원본행수','매칭방식','매칭상태','품목매입상태','연결그룹']
+    selected_groups=filtered['연결그룹'].dropna().unique()
+    linked=raw_view[raw_view['연결그룹'].isin(selected_groups)].copy()
+    unlinked=filtered[filtered['연결그룹'].isna()].copy()
+    rows=[]
+    order_index=merged.set_index('그룹')
+    for gid,g in linked.groupby('연결그룹'):
+        o=order_index.loc[gid]
+        rows.append({'입고일':date_join(g['입고일']),'연결입고예정일':o['입고예정일'].strftime('%Y-%m-%d'),
+            '센터명':o['센터명'],'센터코드':unique_join(g['센터코드']),'SKU번호':unique_join(g['SKU번호']),
+            'SKU명':unique_join(g['SKU명']),'ME코드':o['ME코드'],'발주수량':o['발주수량'],
+            '입고수량':g['입고수량'].sum(),'연결 누적 입고수량':o['입고수량'],'입고금액':g['입고금액'].sum(),
+            '원본행수':len(g),'매칭방식':unique_join(g['매칭방식']),'매칭상태':'발주 연결','품목매입상태':o['매입상태'],'연결그룹':gid})
+    for _,g in unlinked.groupby(['입고일','센터명','센터코드','SKU번호','SKU명','ME코드'],dropna=False):
+        r=g.iloc[0]; rows.append({**{c:r[c] for c in ['센터명','센터코드','SKU번호','SKU명','ME코드']},
+            '입고일':date_join(g['입고일']),'연결입고예정일':'','입고수량':g['입고수량'].sum(),'입고금액':g['입고금액'].sum(),
+            '원본행수':len(g),'매칭방식':unique_join(g['매칭방식']),'매칭상태':unique_join(g['매칭상태']), '품목매입상태':'발주 미연결'})
+    grouped=pd.DataFrame(rows,columns=cols)
+    for c in ['발주수량','입고수량','연결 누적 입고수량','입고금액']:
+        grouped[c]=pd.to_numeric(grouped[c],errors='coerce')
     # 미입고 발주에는 RAW 행이 없으므로 화면 표시용 행만 추가합니다.
     # 실제 입고일 필터와 무관하게 선택 센터·발주기간의 미입고를 표시합니다.
-    missing_orders=orders_view[(orders_view['매입상태']=='미입고') & ~orders_view['그룹'].isin(filtered['연결그룹'].dropna())]
+    missing_orders=orders_view[(orders_view['매입상태']=='미입고') & ~orders_view['그룹'].isin(raw_view['연결그룹'].dropna())]
     if not missing_orders.empty:
         missing_rows=pd.DataFrame([
-            {'입고일':None,'연결입고예정일':r['입고예정일'].date() if pd.notna(r['입고예정일']) else None,
+            {'입고일':None,'연결입고예정일':r['입고예정일'].strftime('%Y-%m-%d') if pd.notna(r['입고예정일']) else None,
              '센터명':r['센터명'],'센터코드':', '.join(sorted(set(centers.loc[centers['센터명']==r['센터명'],'센터코드']))),'연결그룹':r['그룹'],
              'SKU번호':', '.join(sorted(set().union(*(set(products.loc[products['ME코드']==me,'SKU ID']) for me in r['ME코드'].split(', '))))),
              'SKU명':r['품목명'],'ME코드':r['ME코드'],
@@ -472,13 +477,13 @@ with t2:
     pending.loc[(pending['품목매입상태']!='미입고') & (pending['ME코드'].fillna('')==''),'품목매입상태']='매핑 확인 필요'
     pending=pending.sort_values(['센터명','SKU번호','ME코드','입고일'],na_position='first')
     def show_detail(frame, cols):
-        st.caption(f'표시 {len(frame):,}행 · RAW 입고금액 {frame["입고금액"].sum():,.0f}원')
+        st.caption(f'표시 {len(frame):,}행 · 그룹 전체 입고금액 {frame["입고금액"].sum():,.0f}원')
         if frame.empty:
             st.info('해당 품목 없음')
             return
         view=frame[cols].copy()
         for col in ['입고일','연결입고예정일']:
-            view[col]=pd.to_datetime(view[col],errors='coerce').dt.strftime('%Y-%m-%d').fillna('—')
+            view[col]=view[col].map(lambda v: clean(v) or '—')
         numeric=[c for c in ['발주수량','입고수량','수량 차이','입고금액','원본행수','발주금액','금액 차이','동일 SKU 기간 발주수량(참고)','발주단가','입고단가','단가 차이'] if c in view]
         for c in numeric: view[c]=pd.to_numeric(view[c],errors='coerce')
         def color_diff(v):
@@ -511,7 +516,7 @@ with t2:
         chosen=st.multiselect('매입상태 필터',states,default=states,key='final_exception_states')
         show_detail(exceptions[exceptions['품목매입상태'].isin(chosen)],['품목매입상태']+base_cols[:-2]+['발주단가','입고단가','발주금액','입고금액','금액 차이','매칭상태','매칭방식','동일 SKU 기간 발주수량(참고)','추정 입고예정일'])
         st.caption('미연결 입고는 발주 외 입고 확정이 아닙니다. 상품매핑관리의 SKU ID 및 품목 용량을 확인하세요.')
-    st.caption('수량 차이와 금액 차이는 연결 발주 그룹 전체 누적 기준입니다. 분할입고 시 발주수량 및 차이는 반복 표시되므로 합산하지 않습니다. 입고수량·입고금액은 표시 행의 실제 입고 기준입니다. 미연결 행의 발주수량 및 차이는 미확정으로 공란 표시합니다. 미입고는 RAW 날짜 필터와 무관하게 표시합니다. 탭 건수는 표시 행 기준입니다.')
+    st.caption('연결된 발주 그룹당 한 행으로 모든 분할입고 수량·금액을 합산합니다. 실제 입고일 필터는 그룹 선택에만 적용되며 선택된 그룹의 전체 입고일과 누적 수량·금액을 표시합니다. 미연결 행의 발주수량 및 차이는 미확정으로 공란 표시합니다. 미입고는 RAW 날짜 필터와 무관하게 표시합니다. 탭 건수는 표시 행 기준입니다.')
 
 with t3:
     st.subheader('발주 미연결 / 센터·SKU 매핑 확인')
