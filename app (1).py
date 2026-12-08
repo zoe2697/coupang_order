@@ -93,6 +93,12 @@ products['SKU ID']=products['SKU ID'].map(clean)
 products['ME코드']=products['ME코드'].map(clean)
 products=products[products['SKU ID'].str.fullmatch(r'\d+',na=False) & products['ME코드'].str.startswith('ME',na=False)]
 product_map=products.groupby('SKU ID')['ME코드'].agg(lambda s:sorted(set(s))).to_dict()
+shared_sku=products.groupby('SKU ID')['ME코드'].nunique()
+shared_sku=shared_sku[shared_sku>1]
+if not shared_sku.empty:
+    with st.expander('상품 매핑 확인: 동일 SKU에 복수 ME코드 등록'):
+        st.caption('동일 제품의 코드 전환일 수도 있으나, 용량이 다른 제품은 SKU ID를 확인해 주세요.')
+        compact_dataframe(products[products['SKU ID'].isin(shared_sku.index)][['SKU ID','ME코드','상품명']].drop_duplicates(),hide_index=True,use_container_width=True)
 raw['센터후보']=raw['센터키'].map(lambda x:center_map.get(x,[]))
 raw['ME후보']=raw['SKU번호'].map(lambda x:product_map.get(x,[]))
 raw['센터명']=raw['센터후보'].map(lambda a:a[0] if len(a)==1 else '')
@@ -463,6 +469,7 @@ with t2:
     pending['동일 SKU 기간 발주수량(참고)']=[x[0] for x in info]
     pending['추정 입고예정일']=[x[1] for x in info]
     pending['품목매입상태']=pending['품목매입상태'].replace({'발주 미연결':'발주 외 입고(미연결)'})
+    pending.loc[(pending['품목매입상태']!='미입고') & (pending['ME코드'].fillna('')==''),'품목매입상태']='매핑 확인 필요'
     pending=pending.sort_values(['센터명','SKU번호','ME코드','입고일'],na_position='first')
     def show_detail(frame, cols):
         st.caption(f'표시 {len(frame):,}행 · RAW 입고금액 {frame["입고금액"].sum():,.0f}원')
@@ -493,21 +500,17 @@ with t2:
                 return ['color: #c62828; font-weight: 600' if pd.notna(v) and abs(v)>0.000001 else '' for v in price_diff.reindex(col.index)]
             styled=styled.apply(price_styles,subset=['입고단가'])
         compact_dataframe(styled,hide_index=True,use_container_width=True)
-    a,b,c=st.tabs([f'매입완료 ({len(done):,})',f'미입고 · 발주 외 입고 ({len(pending):,})',f'수량 · 금액 차이 ({len(differences):,})'])
+    # 최종 상태 기준으로 두 표를 상호 배타적으로 구성합니다.
+    exceptions=pd.concat([pending,differences],ignore_index=True)
+    exceptions=exceptions.sort_values(['센터명','ME코드','SKU명','입고일'],na_position='first')
+    a,b=st.tabs([f'매입완료 ({len(done):,})',f'매입 차이 및 확인 필요 ({len(exceptions):,})'])
     with a:
-        show_detail(done,base_cols)
+        show_detail(done,['품목매입상태']+base_cols)
     with b:
-        st.caption('동일 센터·SKU 기준 정렬. 미연결 입고는 발주 외 입고 확정이 아니며, 추정 예정일은 미충족 발주 후보입니다.')
-        show_detail(pending,base_cols+['품목매입상태','동일 SKU 기간 발주수량(참고)','추정 입고예정일','매칭상태'])
-    with c:
-        mode=st.radio('차이 발생 유형',['전체','수량 차이만','금액 차이만','수량·금액 모두 차이'],horizontal=True,key='raw_diff_type')
-        q=differences['수량 차이'].abs()>0
-        m=differences['금액 차이'].abs()>0.5
-        if mode=='수량 차이만': differences=differences[q & ~m]
-        elif mode=='금액 차이만': differences=differences[~q & m]
-        elif mode=='수량·금액 모두 차이': differences=differences[q & m]
-        show_detail(differences,base_cols[:-2]+['발주단가','입고단가','발주금액','입고금액','금액 차이','품목매입상태','매칭상태','매칭방식'])
-        st.caption('발주단가는 연결 발주 그룹 전체 기준, 입고단가는 표시 행의 실제 입고금액 ÷ 입고수량 기준입니다. 수량이 0이면 단가는 공란으로 표시합니다.')
+        states=sorted(exceptions['품목매입상태'].unique())
+        chosen=st.multiselect('매입상태 필터',states,default=states,key='final_exception_states')
+        show_detail(exceptions[exceptions['품목매입상태'].isin(chosen)],['품목매입상태']+base_cols[:-2]+['발주단가','입고단가','발주금액','입고금액','금액 차이','매칭상태','매칭방식','동일 SKU 기간 발주수량(참고)','추정 입고예정일'])
+        st.caption('미연결 입고는 발주 외 입고 확정이 아닙니다. 상품매핑관리의 SKU ID 및 품목 용량을 확인하세요.')
     st.caption('수량 차이와 금액 차이는 연결 발주 그룹 전체 누적 기준입니다. 분할입고 시 발주수량 및 차이는 반복 표시되므로 합산하지 않습니다. 입고수량·입고금액은 표시 행의 실제 입고 기준입니다. 미연결 행의 발주수량 및 차이는 미확정으로 공란 표시합니다. 미입고는 RAW 날짜 필터와 무관하게 표시합니다. 탭 건수는 표시 행 기준입니다.')
 
 with t3:
