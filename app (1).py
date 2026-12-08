@@ -493,16 +493,26 @@ with t1:
     pending['품목매입상태']=pending['품목매입상태'].replace({'발주 미연결':'발주 외 입고(미연결)'})
     pending.loc[(pending['품목매입상태']!='미입고') & (pending['ME코드'].fillna('')==''),'품목매입상태']='매핑 확인 필요'
     pending=pending.sort_values(['센터명','SKU번호','ME코드','입고일'],na_position='first')
-    def show_detail(frame, cols):
+    def show_detail(frame, cols, totals=False):
         st.caption(f'표시 {len(frame):,}행 · 그룹 전체 입고금액 {frame["입고금액"].sum():,.0f}원')
         if frame.empty:
             st.info('해당 품목 없음')
             return
-        view=frame[cols].copy()
+        view=frame[cols].copy().reset_index(drop=True)
         for col in ['입고일','연결입고예정일']:
             view[col]=view[col].map(lambda v: clean(v) or '—')
         numeric=[c for c in ['발주수량','입고수량','수량 차이','입고금액','원본행수','발주금액','금액 차이','동일 SKU 기간 발주수량(참고)','발주단가','입고단가','단가 차이'] if c in view]
         for c in numeric: view[c]=pd.to_numeric(view[c],errors='coerce')
+        if totals:
+            # 미연결 입고는 발주 차이가 확정되지 않아 합계에서 제외합니다.
+            total_row={c: (float('nan') if c in numeric else '') for c in view.columns}
+            total_row['품목매입상태']='합계'
+            for c in ['수량 차이','금액 차이']:
+                if c in view:
+                    total_row[c]=view[c].sum(min_count=1)
+            view=pd.concat([view,pd.DataFrame([total_row])],ignore_index=True)
+            if frame['수량 차이'].isna().any() or frame['금액 차이'].isna().any():
+                st.caption('차이 미확정 행은 합계에서 제외됩니다.')
         def color_diff(v):
             return 'color: #c62828; font-weight: 600' if pd.notna(v) and v != 0 else ''
         def fmt_price(v):
@@ -517,11 +527,16 @@ with t1:
                 else:
                     styled=styled.applymap(color_diff,subset=[c])
         if '입고단가' in view:
-            price_diff=pd.to_numeric(frame['단가 차이'],errors='coerce')
+            price_diff=pd.to_numeric(frame['단가 차이'],errors='coerce').reset_index(drop=True)
             def price_styles(col):
                 return ['color: #c62828; font-weight: 600' if pd.notna(v) and abs(v)>0.000001 else '' for v in price_diff.reindex(col.index)]
             styled=styled.apply(price_styles,subset=['입고단가'])
+        if totals:
+            styled=styled.apply(lambda row: ['font-weight: 700; background-color: rgba(128,128,128,0.12)' if row.name==len(view)-1 else '' for _ in row],axis=1)
         compact_dataframe(styled,hide_index=True,use_container_width=True)
+        if totals:
+            q=view.iloc[-1]['수량 차이']; a=view.iloc[-1]['금액 차이']
+            st.caption(f"표 합계 · 총 수량 차이: {fmt_diff(q) if pd.notna(q) else '미확정'} EA · 총 금액 차이: {fmt_diff(a) if pd.notna(a) else '미확정'}원")
     # 최종 발주 그룹 상태 기준: 수량 차이 우선, 금액 차이는 수량 일치 건만.
     exceptions=pd.concat([pending,differences],ignore_index=True)
     exceptions=exceptions[exceptions['품목매입상태']!='매핑 확인 필요'].copy()
@@ -537,11 +552,11 @@ with t1:
         show_detail(done,['품목매입상태']+base_cols)
     with b:
         st.caption('수량은 일치하나 금액이 불일치하는 품목입니다.')
-        show_detail(amount_only,detail_cols)
+        show_detail(amount_only,detail_cols,totals=True)
     with c:
         states=sorted(quantity_issues['품목매입상태'].unique())
         chosen=st.multiselect('매입상태 필터',states,default=states,key='quantity_exception_states')
-        show_detail(quantity_issues[quantity_issues['품목매입상태'].isin(chosen)],detail_cols+['동일 SKU 기간 발주수량(참고)','추정 입고예정일'])
+        show_detail(quantity_issues[quantity_issues['품목매입상태'].isin(chosen)],detail_cols+['동일 SKU 기간 발주수량(참고)','추정 입고예정일'],totals=True)
         st.caption('수량과 금액이 모두 다른 품목은 이 탭에만 표시합니다. 미연결 입고는 발주 외 입고 확정이 아닙니다.')
     st.caption('연결된 발주 그룹당 한 행으로 모든 분할입고 수량·금액을 합산합니다. 실제 입고일 필터는 그룹 선택에만 적용되며 선택된 그룹의 전체 입고일과 누적 수량·금액을 표시합니다. 미연결 행의 발주수량 및 차이는 미확정으로 공란 표시합니다. 미입고는 RAW 날짜 필터와 무관하게 표시합니다. 탭 건수는 표시 행 기준입니다.')
 
