@@ -7,7 +7,7 @@ import streamlit as st
 
 st.set_page_config(page_title='쿠팡 매입 확인',page_icon='📦',layout='wide')
 st.title('쿠팡 매입 확인')
-st.caption('버전 1208 · 최종 연결 결과 기준 분류')
+st.caption('버전 1208 · 매입 현황 통합')
 st.caption('통합 서식 1개 업로드 · 원본 RAW 모든 행 합산 · 센터 및 SKU 매핑 검증 · 이력 저장 없음')
 
 def compact_dataframe(data, **kwargs):
@@ -420,18 +420,9 @@ q3.metric('전체 수량 차이 (RAW − 발주)',f'{qty_diff:+,.0f} EA' if qty_
 st.caption(f'발주 미연결 RAW 수량 {raw_qty-matched_qty:,.0f} EA · 수량은 RAW 원본의 부호를 유지하여 합산하며, 반출이 포함될 수 있습니다.')
 st.caption(f'발주 미연결 RAW 금액 {unmatched_sum:,.0f}원 · 기간 차이에는 이전 발주 지연 입고, 반출, 다른 발주 건이 포함될 수 있으므로 품목별 대조가 필요합니다.')
 
-t1,t2,t3=st.tabs(['① 기간별 매입 현황','② 센터별 입고 상세','③ 매핑 검증'])
+t1,t2=st.tabs(['① 매입 현황','② 매핑 검증'])
 with t1:
-    st.subheader('품목별 발주 · 입고 차이')
-    statuses=sorted(set(orders_view['매입상태'].dropna())-{'매핑 확인 필요'})
-    status_filter=st.multiselect('매입상태 필터',statuses,default=[s for s in statuses if s!='매입 완료'])
-    compact_dataframe(orders_view[orders_view['매입상태'].isin(status_filter)].drop(columns=['그룹']),hide_index=True,use_container_width=True)
-    review_count=int(orders_view['그룹'].isin(review_groups).sum())
-    raw_review_count=int((raw_view['매핑검증사유']!='').sum())
-    if review_count or raw_review_count:
-        st.warning(f'매핑 확인 필요: 발주 그룹 {review_count}건 / RAW 원본 {raw_review_count}행. 실제 미입고·발주 외 입고 확정 전 ③ 매핑 검증 탭을 확인하세요.')
-with t2:
-    st.subheader('RAW 실제 입고 상세내역')
+    st.subheader('발주 · 입고 차이')
     date_options_raw=sorted(raw_view['입고일'].dt.date.dropna().unique())
     selected_raw_dates=st.multiselect('RAW 실제 입고일 필터',date_options_raw,default=date_options_raw)
     filtered=raw_view[raw_view['입고일'].dt.date.isin(selected_raw_dates)].copy()
@@ -544,7 +535,12 @@ with t2:
         st.caption('미연결 입고는 발주 외 입고 확정이 아닙니다. 상품매핑관리의 SKU ID 및 품목 용량을 확인하세요.')
     st.caption('연결된 발주 그룹당 한 행으로 모든 분할입고 수량·금액을 합산합니다. 실제 입고일 필터는 그룹 선택에만 적용되며 선택된 그룹의 전체 입고일과 누적 수량·금액을 표시합니다. 미연결 행의 발주수량 및 차이는 미확정으로 공란 표시합니다. 미입고는 RAW 날짜 필터와 무관하게 표시합니다. 탭 건수는 표시 행 기준입니다.')
 
-with t3:
+    review_count=int(orders_view['그룹'].isin(review_groups).sum())
+    raw_review_count=int((raw_view['매핑검증사유']!='').sum())
+    if review_count or raw_review_count:
+        st.warning(f'매핑 확인 필요: 발주 그룹 {review_count}건 / RAW 원본 {raw_review_count}행. 실제 미입고·발주 외 입고 확정 전 ② 매핑 검증 탭을 확인하세요.')
+
+with t2:
     st.subheader('발주 미연결 / 센터·SKU 매핑 확인')
     issues=raw_view[raw_view['매핑검증사유']!=''].copy()
     review_orders=orders_view[orders_view['그룹'].isin(review_groups)].copy()
