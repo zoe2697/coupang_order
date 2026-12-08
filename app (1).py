@@ -398,6 +398,8 @@ receipt.loc[receipt['매핑검증사유']!='','품목매입상태']='매핑 확�
 
 st.caption(f'입고예정일 {order_start} ~ {order_end} / RAW 실제 입고일 {receipt_start} ~ {receipt_end} (자동) · 센터별 날짜 우선 연결 후 인접 예정일의 수량 일치 우선 재배정')
 centers_available=sorted(set(selected_sales['센터명'].dropna()) | set(selected_raw['센터명'].dropna()))
+summary_slot=st.container()
+verification_slot=st.empty()
 center=st.selectbox('센터 선택',['전체 센터']+centers_available)
 orders_view=merged if center=='전체 센터' else merged[merged['센터명']==center]
 raw_view=receipt if center=='전체 센터' else receipt[receipt['센터명']==center]
@@ -405,23 +407,23 @@ order_sum=orders_view['발주금액'].sum()
 raw_sum=raw_view['입고금액'].sum()
 matched_sum=raw_view.loc[raw_view['매칭상태']=='발주 연결','입고금액'].sum()
 unmatched_sum=raw_sum-matched_sum
-m1,m2,m3=st.columns(3)
-m1.metric('기간 발주 총금액',f'{order_sum:,.0f}원')
-m2.metric('기간 RAW 전체 입고금액',f'{raw_sum:,.0f}원')
-m3.metric('전체 금액 차이 (RAW − 발주)',f'{raw_sum-order_sum:+,.0f}원')
-# 수량 요약: 금액 요약과 동일한 센터 및 조회기간 기준 (표시 필터 적용 전).
-order_qty=orders_view['발주수량'].sum()
-raw_qty=raw_view['입고수량'].sum()
-matched_qty=raw_view.loc[raw_view['매칭상태']=='발주 연결','입고수량'].sum()
-qty_diff=raw_qty-order_qty
-q1,q2,q3=st.columns(3)
-q1.metric('기간 발주 총수량',f'{order_qty:,.0f} EA')
-q2.metric('기간 RAW 전체 입고수량',f'{raw_qty:,.0f} EA')
-q3.metric('전체 수량 차이 (RAW − 발주)',f'{qty_diff:+,.0f} EA' if qty_diff else '0 EA')
-st.caption(f'발주 미연결 RAW 수량 {raw_qty-matched_qty:,.0f} EA · 수량은 RAW 원본의 부호를 유지하여 합산하며, 반출이 포함될 수 있습니다.')
-st.caption(f'발주 미연결 RAW 금액 {unmatched_sum:,.0f}원 · 기간 차이에는 이전 발주 지연 입고, 반출, 다른 발주 건이 포함될 수 있으므로 품목별 대조가 필요합니다.')
+with summary_slot:
+    m1,m2,m3=st.columns(3)
+    m1.metric('기간 발주 총금액',f'{order_sum:,.0f}원')
+    m2.metric('기간 RAW 전체 입고금액',f'{raw_sum:,.0f}원')
+    m3.metric('전체 금액 차이 (RAW − 발주)',f'{raw_sum-order_sum:+,.0f}원')
+    # 수량 요약: 금액 요약과 동일한 센터 및 조회기간 기준 (표시 필터 적용 전).
+    order_qty=orders_view['발주수량'].sum()
+    raw_qty=raw_view['입고수량'].sum()
+    matched_qty=raw_view.loc[raw_view['매칭상태']=='발주 연결','입고수량'].sum()
+    qty_diff=raw_qty-order_qty
+    q1,q2,q3=st.columns(3)
+    q1.metric('기간 발주 총수량',f'{order_qty:,.0f} EA')
+    q2.metric('기간 RAW 전체 입고수량',f'{raw_qty:,.0f} EA')
+    q3.metric('전체 수량 차이 (RAW − 발주)',f'{qty_diff:+,.0f} EA' if qty_diff else '0 EA')
+    st.caption(f'발주 미연결 RAW 수량 {raw_qty-matched_qty:,.0f} EA · 수량은 RAW 원본의 부호를 유지하여 합산하며, 반출이 포함될 수 있습니다.')
+    st.caption(f'발주 미연결 RAW 금액 {unmatched_sum:,.0f}원 · 기간 차이에는 이전 발주 지연 입고, 반출, 다른 발주 건이 포함될 수 있으므로 품목별 대조가 필요합니다.')
 
-verification_slot=st.empty()
 t1,t2=st.tabs(['① 매입 현황','② 매핑 검증'])
 with t1:
     st.subheader('발주 · 입고 차이')
