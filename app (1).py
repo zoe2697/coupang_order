@@ -237,7 +237,7 @@ def reconcile_receipts(receipt, items):
             qsum=[0.]*len(targets);asum=[0.]*len(targets)
             for j,b in zip(assign,blocks):
                 if j>=0:qsum[j]+=b[2];asum[j]+=b[3]
-            complete=sum(abs(qsum[j]-qty[j])<0.00001 and abs(asum[j]-amount[j])<0.51
+            complete=sum(abs(qsum[j]-qty[j])<0.00001
                          for j in range(len(targets)))
             over=sum(max(0,qsum[j]-qty[j]) for j in range(len(targets)))
             # 원래 매칭이 유지되면 동점에서 우선, 그 다음 날짜 근접도.
@@ -245,14 +245,16 @@ def reconcile_receipts(receipt, items):
             dist=sum(abs((b[0]-dates[j]).days) for j,b in zip(assign,blocks) if j>=0)
             unmatched=sum(b[2] for j,b in zip(assign,blocks) if j<0)
             price_error=sum(abs(asum[j]-qsum[j]*amount[j]/qty[j]) for j in range(len(targets)) if qty[j]>0)
-            return (complete,-over,-price_error,-unmatched,-changes,-dist)
+            return (complete,-unmatched,-changes,-over,-dist)
         baseline=quality(original_assignment)
-        best=baseline;winner=None
+        best=baseline;winner=None; ambiguous=False
         for choice in iter_product(*options):
             score=quality(choice)
             if score>best:
-                best=score;winner=choice
-        if winner is None:continue
+                best=score;winner=choice;ambiguous=False
+            elif score==best and winner is not None and choice!=winner:
+                ambiguous=True
+        if winner is None or ambiguous:continue
         for j,old,block in zip(winner,original_assignment,blocks):
             if j==old:continue
             day,idxs,_,_,_=block
@@ -265,7 +267,7 @@ def reconcile_receipts(receipt, items):
                 receipt.loc[idxs,'연결그룹']=targets[j]
                 receipt.loc[idxs,'연결입고예정일']=dates[j]
                 receipt.loc[idxs,'매칭상태']='발주 연결'
-                receipt.loc[idxs,'매칭방식']='수량·금액 기준 재배정'
+                receipt.loc[idxs,'매칭방식']='수량 기준 재배정'
     # 미연결 RAW: 동일 센터/SKU의 유일한 발주 후보를 재검토합니다.
     for (center,sku),part in receipt[(receipt['연결그룹'].isna()) & (receipt['센터후보'].map(len)==1) & (receipt['입고수량']>0)].groupby(['센터명','SKU번호']):
         for day,rows in part.groupby('입고일'):
@@ -278,7 +280,7 @@ def reconcile_receipts(receipt, items):
             prior=receipt[receipt['연결그룹']==gid]
             q=rows['입고수량'].sum(); a=rows['입고금액'].sum()
             if q<=0 or it['발주수량']<=0 or prior['입고수량'].sum()+q>it['발주수량']:continue
-            if abs(a-q*it['발주금액']/it['발주수량'])>0.5:continue
+            if abs(prior['입고수량'].sum()+q-it['발주수량'])>0.00001:continue
             receipt.loc[rows.index,'연결그룹']=gid
             receipt.loc[rows.index,'연결입고예정일']=it['입고예정일']
             receipt.loc[rows.index,'매칭상태']='발주 연결'
@@ -312,7 +314,7 @@ if not receipt.empty:
 else:
     receipt=pd.DataFrame(columns=list(selected_raw.columns)+['연결입고예정일','연결그룹','매칭방식','매칭상태','품목매입상태'])
 
-st.caption(f'입고예정일 {order_start} ~ {order_end} / RAW 실제 입고일 {receipt_start} ~ {receipt_end} (자동) · 센터별 날짜 우선 연결 후 인접 예정일의 수량·금액 일치 시 재배정')
+st.caption(f'입고예정일 {order_start} ~ {order_end} / RAW 실제 입고일 {receipt_start} ~ {receipt_end} (자동) · 센터별 날짜 우선 연결 후 인접 예정일의 수량 일치 우선 재배정')
 centers_available=sorted(set(selected_sales['센터명'].dropna()) | set(selected_raw['센터명'].dropna()))
 center=st.selectbox('센터 선택',['전체 센터']+centers_available)
 orders_view=merged if center=='전체 센터' else merged[merged['센터명']==center]
@@ -405,6 +407,10 @@ with t2:
     pending['동일 SKU 기간 발주수량(참고)']=[x[0] for x in info]
     pending['추정 입고예정일']=[x[1] for x in info]
     pending['품목매입상태']=pending['품목매입상태'].replace({'발주 미연결':'발주 외 입고(미연결)'})
+    delayed=grouped[(grouped['품목매입상태']=='매입 완료') & (pd.to_datetime(grouped['입고일'],errors='coerce')>pd.to_datetime(grouped['연결입고예정일'],errors='coerce'))].copy()
+    delayed['품목매입상태']='연결 완료(지연입고)'
+    delayed['동일 SKU 기간 발주수량(참고)']=None
+    delayed['추정 입고예정일']=''
     pending=pending.sort_values(['센터명','SKU번호','ME코드','입고일'],na_position='first')
     def show_detail(frame, cols):
         st.caption(f'표시 {len(frame):,}행 · RAW 입고금액 {frame["입고금액"].sum():,.0f}원')
@@ -436,6 +442,9 @@ with t2:
     with b:
         st.caption('동일 센터·SKU 기준 정렬. 미연결 입고는 발주 외 입고 확정이 아니며, 추정 예정일은 미충족 발주 후보입니다.')
         show_detail(pending,base_cols+['품목매입상태','동일 SKU 기간 발주수량(참고)','추정 입고예정일','매칭상태'])
+        st.markdown('#### 지연입고 연결 완료 (참고)')
+        st.caption('매입완료 탭에도 포함된 참고 내역이며 미입고 건수 및 금액에 합산하지 않습니다.')
+        show_detail(delayed,base_cols+['품목매입상태','매칭방식'])
     with c:
         mode=st.radio('차이 발생 유형',['전체','수량 차이만','금액 차이만','수량·금액 모두 차이'],horizontal=True,key='raw_diff_type')
         q=differences['수량 차이'].abs()>0
@@ -443,7 +452,7 @@ with t2:
         if mode=='수량 차이만': differences=differences[q & ~m]
         elif mode=='금액 차이만': differences=differences[~q & m]
         elif mode=='수량·금액 모두 차이': differences=differences[q & m]
-        show_detail(differences,base_cols+['발주금액','금액 차이','품목매입상태'])
+        show_detail(differences,base_cols+['발주금액','금액 차이','품목매입상태','매칭방식'])
     st.caption('수량 차이와 금액 차이는 연결 발주 그룹 전체 누적 기준입니다. 분할입고 시 발주수량 및 차이는 반복 표시되므로 합산하지 않습니다. 입고수량·입고금액은 표시 행의 실제 입고 기준입니다. 미연결 행의 발주수량 및 차이는 미확정으로 공란 표시합니다. 미입고는 RAW 날짜 필터와 무관하게 표시합니다. 탭 건수는 표시 행 기준입니다.')
 
 with t3:
