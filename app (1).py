@@ -420,7 +420,7 @@ q3.metric('전체 수량 차이 (RAW − 발주)',f'{qty_diff:+,.0f} EA' if qty_
 st.caption(f'발주 미연결 RAW 수량 {raw_qty-matched_qty:,.0f} EA · 수량은 RAW 원본의 부호를 유지하여 합산하며, 반출이 포함될 수 있습니다.')
 st.caption(f'발주 미연결 RAW 금액 {unmatched_sum:,.0f}원 · 기간 차이에는 이전 발주 지연 입고, 반출, 다른 발주 건이 포함될 수 있으므로 품목별 대조가 필요합니다.')
 
-t1,t2,t3=st.tabs(['① 기간별 매입 현황','② 센터별 발주 · RAW 상세','③ 매핑 검증'])
+t1,t2,t3=st.tabs(['① 기간별 매입 현황','② 센터별 입고 상세','③ 매핑 검증'])
 with t1:
     st.subheader('품목별 발주 · 입고 차이')
     statuses=sorted(set(orders_view['매입상태'].dropna())-{'매핑 확인 필요'})
@@ -431,18 +431,7 @@ with t1:
     if review_count or raw_review_count:
         st.warning(f'매핑 확인 필요: 발주 그룹 {review_count}건 / RAW 원본 {raw_review_count}행. 실제 미입고·발주 외 입고 확정 전 ③ 매핑 검증 탭을 확인하세요.')
 with t2:
-    st.subheader('① Sales Report 발주목록')
-    st.metric('발주 총금액',f'{order_sum:,.0f}원')
-    date_source=selected_sales if center=='전체 센터' else selected_sales[selected_sales['센터명']==center]
-    date_options=sorted(date_source['예정일'].dt.date.dropna().unique())
-    selected_order_dates=st.multiselect('입고예정일 필터',date_options,default=date_options)
-    # 발주 날짜별 원본을 별도로 표시하되 기간 전체 매입상태를 유지합니다.
-    order_lines=selected_sales[selected_sales['예정일'].dt.date.isin(selected_order_dates)].copy()
-    if center!='전체 센터':order_lines=order_lines[order_lines['센터명']==center]
-    compact_dataframe(order_lines[['예정일','센터명','ME코드','제품명','발주수량','발주금액']].rename(columns={'예정일':'입고예정일','제품명':'품목명'}),hide_index=True,use_container_width=True)
-    st.caption(f'표시 발주금액 {order_lines["발주금액"].sum():,.0f}원 / 선택 센터 기간 전체 {order_sum:,.0f}원')
-    st.subheader('② RAW 실제 입고 상세내역')
-    st.metric('기간 RAW 전체 입고금액',f'{raw_sum:,.0f}원')
+    st.subheader('RAW 실제 입고 상세내역')
     date_options_raw=sorted(raw_view['입고일'].dt.date.dropna().unique())
     selected_raw_dates=st.multiselect('RAW 실제 입고일 필터',date_options_raw,default=date_options_raw)
     filtered=raw_view[raw_view['입고일'].dt.date.isin(selected_raw_dates)].copy()
@@ -545,7 +534,7 @@ with t2:
     # 최종 상태 기준으로 두 표를 상호 배타적으로 구성합니다.
     exceptions=pd.concat([pending,differences],ignore_index=True)
     exceptions=exceptions.sort_values(['센터명','ME코드','SKU명','입고일'],na_position='first')
-    a,b=st.tabs([f'매입완료 ({len(done):,})',f'매입 차이 및 확인 필요 ({len(exceptions):,})'])
+    a,b=st.tabs([f'매입완료 ({len(done):,})',f'특이사항 ({len(exceptions):,})'])
     with a:
         show_detail(done,['품목매입상태']+base_cols)
     with b:
@@ -560,11 +549,18 @@ with t3:
     issues=raw_view[raw_view['매핑검증사유']!=''].copy()
     review_orders=orders_view[orders_view['그룹'].isin(review_groups)].copy()
     review_orders['검증사유']=review_orders['그룹'].map(review_reasons)
-    st.markdown('**발주 품목 매핑 확인**')
-    compact_dataframe(review_orders.drop(columns=['그룹']),hide_index=True,use_container_width=True)
-    st.markdown('**RAW 상품·센터 매핑 확인**')
-    st.metric('매핑 검증 RAW 입고금액',f'{issues["입고금액"].sum():,.0f}원')
-    compact_dataframe(issues[['입고/반출시각','센터코드','센터명','SKU번호','ME코드','SKU명','입고수량','입고금액','매핑검증사유']],hide_index=True,use_container_width=True)
+    if review_orders.empty and issues.empty:
+        st.success('선택 센터 및 기간에 매핑 확인이 필요한 품목이 없습니다.')
+    else:
+        st.warning(f'매핑 확인 필요: 발주 그룹 {len(review_orders):,}건 / RAW 원본 {len(issues):,}행')
+        order_check=review_orders.rename(columns={'품목명':'상품명','입고예정일':'일자','검증사유':'확인 사유'}).assign(구분='발주')
+        raw_check=issues.rename(columns={'SKU명':'상품명','입고일':'일자','매핑검증사유':'확인 사유'}).assign(구분='RAW 입고')
+        check_cols=['확인 사유','구분','일자','센터명','센터코드','ME코드','SKU번호','상품명','발주수량','입고수량']
+        checks=pd.concat([order_check.reindex(columns=check_cols),raw_check.reindex(columns=check_cols)],ignore_index=True)
+        checks['일자']=pd.to_datetime(checks['일자'],errors='coerce').dt.strftime('%Y-%m-%d')
+        checks=checks.sort_values(['센터명','ME코드','상품명','구분'],na_position='last')
+        compact_dataframe(checks,hide_index=True,use_container_width=True)
+
     st.caption('입고가 발주 조회기간보다 이전 발주에 속하는 경우도 미연결로 나타날 수 있습니다. 이를 곧바로 발주 외 입고로 확정하지 않습니다.')
 
 buf=io.BytesIO()
