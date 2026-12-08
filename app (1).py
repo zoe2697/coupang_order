@@ -522,17 +522,27 @@ with t1:
                 return ['color: #c62828; font-weight: 600' if pd.notna(v) and abs(v)>0.000001 else '' for v in price_diff.reindex(col.index)]
             styled=styled.apply(price_styles,subset=['입고단가'])
         compact_dataframe(styled,hide_index=True,use_container_width=True)
-    # 최종 상태 기준으로 두 표를 상호 배타적으로 구성합니다.
+    # 최종 발주 그룹 상태 기준: 수량 차이 우선, 금액 차이는 수량 일치 건만.
     exceptions=pd.concat([pending,differences],ignore_index=True)
+    exceptions=exceptions[exceptions['품목매입상태']!='매핑 확인 필요'].copy()
     exceptions=exceptions.sort_values(['센터명','ME코드','SKU명','입고일'],na_position='first')
-    a,b=st.tabs([f'매입완료 ({len(done):,})',f'특이사항 ({len(exceptions):,})'])
+    amount_mask=exceptions['품목매입상태'].eq('금액 확인 필요') & exceptions['수량 차이'].eq(0)
+    amount_only=exceptions[amount_mask].copy()
+    quantity_issues=exceptions[~amount_mask].copy()
+    assert not set(amount_only.index) & set(quantity_issues.index)
+    assert len(amount_only)+len(quantity_issues)==len(exceptions)
+    detail_cols=['품목매입상태']+base_cols[:-2]+['발주단가','입고단가','발주금액','입고금액','금액 차이','매칭상태','매칭방식']
+    a,b,c=st.tabs([f'매입완료 ({len(done):,})',f'금액 차이 ({len(amount_only):,})',f'수량 차이 ({len(quantity_issues):,})'])
     with a:
         show_detail(done,['품목매입상태']+base_cols)
     with b:
-        states=sorted(exceptions['품목매입상태'].unique())
-        chosen=st.multiselect('매입상태 필터',states,default=states,key='final_exception_states')
-        show_detail(exceptions[exceptions['품목매입상태'].isin(chosen)],['품목매입상태']+base_cols[:-2]+['발주단가','입고단가','발주금액','입고금액','금액 차이','매칭상태','매칭방식','동일 SKU 기간 발주수량(참고)','추정 입고예정일'])
-        st.caption('미연결 입고는 발주 외 입고 확정이 아닙니다. 상품매핑관리의 SKU ID 및 품목 용량을 확인하세요.')
+        st.caption('수량은 일치하나 금액이 불일치하는 품목입니다.')
+        show_detail(amount_only,detail_cols)
+    with c:
+        states=sorted(quantity_issues['품목매입상태'].unique())
+        chosen=st.multiselect('매입상태 필터',states,default=states,key='quantity_exception_states')
+        show_detail(quantity_issues[quantity_issues['품목매입상태'].isin(chosen)],detail_cols+['동일 SKU 기간 발주수량(참고)','추정 입고예정일'])
+        st.caption('수량과 금액이 모두 다른 품목은 이 탭에만 표시합니다. 미연결 입고는 발주 외 입고 확정이 아닙니다.')
     st.caption('연결된 발주 그룹당 한 행으로 모든 분할입고 수량·금액을 합산합니다. 실제 입고일 필터는 그룹 선택에만 적용되며 선택된 그룹의 전체 입고일과 누적 수량·금액을 표시합니다. 미연결 행의 발주수량 및 차이는 미확정으로 공란 표시합니다. 미입고는 RAW 날짜 필터와 무관하게 표시합니다. 탭 건수는 표시 행 기준입니다.')
 
     review_count=int(orders_view['그룹'].isin(review_groups).sum())
