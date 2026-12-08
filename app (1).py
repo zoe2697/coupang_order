@@ -4,6 +4,7 @@ import unicodedata
 from collections import defaultdict
 import pandas as pd
 import streamlit as st
+from st_aggrid import AgGrid, GridOptionsBuilder, JsCode
 
 st.set_page_config(page_title='쿠팡 매입 확인',page_icon='📦',layout='wide')
 st.title('쿠팡 매입 확인')
@@ -497,50 +498,53 @@ with t1:
     pending['품목매입상태']=pending['품목매입상태'].replace({'발주 미연결':'발주 외 입고(미연결)'})
     pending.loc[(pending['품목매입상태']!='미입고') & (pending['ME코드'].fillna('')==''),'품목매입상태']='매핑 확인 필요'
     pending=pending.sort_values(['센터명','SKU번호','ME코드','입고일'],na_position='first')
-    def show_detail(frame, cols, totals=False):
-        st.caption(f'표시 {len(frame):,}행 · 그룹 전체 입고금액 {frame["입고금액"].sum():,.0f}원')
+    def show_detail(frame, cols, totals=False, key='detail'):
         if frame.empty:
             st.info('해당 품목 없음')
             return
-        view=frame[cols].copy().reset_index(drop=True)
+        frame=frame.copy()
+        priority={'부분 입고':0,'부분입고':0,'미입고':1}
+        frame['_sort']=frame['품목매입상태'].map(priority).fillna(2)
+        frame=frame.sort_values(['_sort','센터명'],kind='stable').reset_index(drop=True)
+        view=frame[cols].copy()
         for col in ['입고일','연결입고예정일']:
             view[col]=view[col].map(lambda v: clean(v) or '—')
-        numeric=[c for c in ['발주수량','입고수량','수량 차이','입고금액','원본행수','발주금액','금액 차이','동일 SKU 기간 발주수량(참고)','발주단가','입고단가','단가 차이'] if c in view]
+        numeric=[c for c in ['발주수량','입고수량','수량 차이','입고금액','발주금액','금액 차이','동일 SKU 기간 발주수량(참고)','발주단가','입고단가'] if c in view]
         for c in numeric: view[c]=pd.to_numeric(view[c],errors='coerce')
+        view['_price_diff']=pd.to_numeric(frame['단가 차이'],errors='coerce')
+        gb=GridOptionsBuilder.from_dataframe(view)
+        gb.configure_default_column(sortable=True,filter=False,resizable=True,editable=False,suppressMovable=True)
+        gb.configure_column('_price_diff',hide=True)
+        for c in ['품목매입상태','센터명']:
+            gb.configure_column(c,filter='agTextColumnFilter',filterParams={'filterOptions':['equals','contains','notEqual'],'defaultOption':'equals','maxNumConditions':2,'buttons':['reset','apply']},suppressHeaderFilterButton=False)
+        fmt=JsCode("function(p){return p.value == null ? '—' : Number(p.value).toLocaleString('en-US',{maximumFractionDigits:2});}")
+        diff=JsCode("function(p){return p.value == null ? '—' : (p.value>0?'+':'')+Number(p.value).toLocaleString('en-US',{maximumFractionDigits:2});}")
+        red=JsCode("function(p){return p.value != null && Number(p.value)!==0 ? {color:'#c62828',fontWeight:'600'} : {};}")
+        price=JsCode("function(p){return p.data && p.data._price_diff != null && Math.abs(p.data._price_diff)>0.000001 ? {color:'#c62828',fontWeight:'600'} : {};}")
+        for c in numeric:
+            opts={'valueFormatter':diff if c in ['수량 차이','금액 차이'] else fmt,'type':'numericColumn'}
+            if c in ['수량 차이','금액 차이']: opts['cellStyle']=red
+            if c=='입고단가': opts['cellStyle']=price
+            gb.configure_column(c,**opts)
+        for c in cols:
+            width=max([len(str(c))*14+38]+[sum(14 if unicodedata.east_asian_width(ch) in ('W','F') else 8 for ch in str(v))+30 for v in view[c].dropna()])
+            gb.configure_column(c,width=max(85,min(width,550)),**({'flex':1,'minWidth':max(240,min(width,550))} if c=='SKU명' else {}))
+        options=gb.build()
         if totals:
-            # 미연결 입고는 발주 차이가 확정되지 않아 합계에서 제외합니다.
-            total_row={c: (float('nan') if c in numeric else '') for c in view.columns}
-            total_row['품목매입상태']='합계'
-            for c in ['수량 차이','금액 차이']:
-                if c in view:
-                    total_row[c]=view[c].sum(min_count=1)
-            view=pd.concat([view,pd.DataFrame([total_row])],ignore_index=True)
+            update=JsCode("""function(e){const t={'품목매입상태':'합계'}; for(const k of ['수량 차이','금액 차이']){let sum=0,n=0;e.api.forEachNodeAfterFilter(function(node){const v=node.data[k];if(v!==null && v!==undefined && Number.isFinite(Number(v))){sum+=Number(v);n++;}});t[k]=n?sum:null;}e.api.setGridOption('pinnedBottomRowData',[t]);}""")
+            options['onFirstDataRendered']=update
+            options['onFilterChanged']=update
+            options['getRowStyle']=JsCode("function(p){return p.node.rowPinned ? {fontWeight:'700',backgroundColor:'rgba(128,128,128,0.12)'} : {};}")
+        result=AgGrid(view,gridOptions=options,allow_unsafe_jscode=True,enable_enterprise_modules=False,height=min(720,65+35*(len(view)+int(totals))),key=key,update_on=['filterChanged'],data_return_mode='FILTERED',theme='streamlit')
+        visible=pd.DataFrame(result.data) if result.data is not None else view
+        if totals:
+            def fmt_total(c):
+                vals=pd.to_numeric(visible[c],errors='coerce') if c in visible else pd.Series(dtype=float)
+                v=vals.sum(min_count=1)
+                return f'{v:+,.0f}' if pd.notna(v) and v else ('0' if pd.notna(v) else '미확정')
+            st.caption(f"표 합계 · 총 수량 차이: {fmt_total('수량 차이')} EA · 총 금액 차이: {fmt_total('금액 차이')}원")
             if frame['수량 차이'].isna().any() or frame['금액 차이'].isna().any():
                 st.caption('차이 미확정 행은 합계에서 제외됩니다.')
-        def color_diff(v):
-            return 'color: #c62828; font-weight: 600' if pd.notna(v) and v != 0 else ''
-        def fmt_price(v):
-            return f'{v:,.2f}'.rstrip('0').rstrip('.') if v % 1 else f'{v:,.0f}'
-        def fmt_diff(v):
-            return f'{v:+,.0f}' if v != 0 else '0'
-        styled=view.style.format({c:(fmt_price if c in ['발주단가','입고단가'] else fmt_diff if c in ['수량 차이','금액 차이'] else '{:,.0f}') for c in numeric},na_rep='—')
-        for c in ['수량 차이','금액 차이']:
-            if c in view:
-                if hasattr(styled, 'map'):
-                    styled=styled.map(color_diff,subset=[c])
-                else:
-                    styled=styled.applymap(color_diff,subset=[c])
-        if '입고단가' in view:
-            price_diff=pd.to_numeric(frame['단가 차이'],errors='coerce').reset_index(drop=True)
-            def price_styles(col):
-                return ['color: #c62828; font-weight: 600' if pd.notna(v) and abs(v)>0.000001 else '' for v in price_diff.reindex(col.index)]
-            styled=styled.apply(price_styles,subset=['입고단가'])
-        if totals:
-            styled=styled.apply(lambda row: ['font-weight: 700; background-color: rgba(128,128,128,0.12)' if row.name==len(view)-1 else '' for _ in row],axis=1)
-        compact_dataframe(styled,hide_index=True,use_container_width=True)
-        if totals:
-            q=view.iloc[-1]['수량 차이']; a=view.iloc[-1]['금액 차이']
-            st.caption(f"표 합계 · 총 수량 차이: {fmt_diff(q) if pd.notna(q) else '미확정'} EA · 총 금액 차이: {fmt_diff(a) if pd.notna(a) else '미확정'}원")
     # 최종 발주 그룹 상태 기준: 수량 차이 우선, 금액 차이는 수량 일치 건만.
     exceptions=pd.concat([pending,differences],ignore_index=True)
     exceptions=exceptions[exceptions['품목매입상태']!='매핑 확인 필요'].copy()
@@ -587,14 +591,12 @@ with t1:
     detail_cols=['품목매입상태']+base_cols[:-2]+['발주단가','입고단가','발주금액','입고금액','금액 차이','매칭상태','매칭방식']
     a,b,c=st.tabs([f'매입완료 ({len(done):,})',f'금액 차이 ({len(amount_only):,})',f'수량 차이 ({len(quantity_issues):,})'])
     with a:
-        show_detail(done,['품목매입상태']+base_cols)
+        show_detail(done,['품목매입상태']+base_cols,key='done_grid')
     with b:
         st.caption('수량은 일치하나 금액이 불일치하는 품목입니다.')
-        show_detail(amount_only,detail_cols,totals=True)
+        show_detail(amount_only,detail_cols,totals=True,key='amount_grid')
     with c:
-        states=sorted(quantity_issues['품목매입상태'].unique())
-        chosen=st.multiselect('매입상태 필터',states,default=states,key='quantity_exception_states')
-        show_detail(quantity_issues[quantity_issues['품목매입상태'].isin(chosen)],detail_cols+['동일 SKU 기간 발주수량(참고)','추정 입고예정일'],totals=True)
+        show_detail(quantity_issues,detail_cols+['동일 SKU 기간 발주수량(참고)','추정 입고예정일'],totals=True,key='quantity_grid')
         st.caption('수량과 금액이 모두 다른 품목은 이 탭에만 표시합니다. 미연결 입고는 발주 외 입고 확정이 아닙니다.')
     st.caption('연결된 발주 그룹당 한 행으로 모든 분할입고 수량·금액을 합산합니다. 실제 입고일 필터는 그룹 선택에만 적용되며 선택된 그룹의 전체 입고일과 누적 수량·금액을 표시합니다. 미연결 행의 발주수량 및 차이는 미확정으로 공란 표시합니다. 미입고는 RAW 날짜 필터와 무관하게 표시합니다. 탭 건수는 표시 행 기준입니다.')
 
