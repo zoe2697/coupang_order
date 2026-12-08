@@ -420,7 +420,11 @@ with t2:
             return 'color: #c62828' if pd.notna(v) and v<0 else 'color: #1565c0' if pd.notna(v) and v>0 else ''
         styled=view.style.format({c:('{:+,.0f}' if c in ['수량 차이','금액 차이'] else '{:,.0f}') for c in numeric},na_rep='—')
         for c in ['수량 차이','금액 차이']:
-            if c in view: styled=styled.applymap(color_diff,subset=[c])
+            if c in view:
+                if hasattr(styled, "map"):
+                    styled=styled.map(color_diff,subset=[c])
+                else:
+                    styled=styled.applymap(color_diff,subset=[c])
         st.dataframe(styled,hide_index=True,use_container_width=True,column_config={
             'SKU명':st.column_config.TextColumn(width='large'),
             '센터코드':st.column_config.TextColumn(width='small'),
