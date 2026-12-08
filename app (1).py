@@ -310,7 +310,7 @@ if not receipt.empty:
     status_map={r['그룹']:r['매입상태'] for r in records}
     receipt['품목매입상태']=receipt['연결그룹'].map(status_map).fillna('발주 미연결')
 else:
-    receipt=pd.DataFrame(columns=list(selected_raw.columns)+['연결입고예정일','연결그룹','매칭방식','매칭상태','품목매입상태','매칭방식'])
+    receipt=pd.DataFrame(columns=list(selected_raw.columns)+['연결입고예정일','연결그룹','매칭방식','매칭상태','품목매입상태'])
 
 st.caption(f'입고예정일 {order_start} ~ {order_end} / RAW 실제 입고일 {receipt_start} ~ {receipt_end} (자동) · 센터별 날짜 우선 연결 후 인접 예정일의 수량·금액 일치 시 재배정')
 centers_available=sorted(set(selected_sales['센터명'].dropna()) | set(selected_raw['센터명'].dropna()))
@@ -367,44 +367,81 @@ with t2:
         grouped['연결입고예정일']=pd.to_datetime(grouped['연결입고예정일']).dt.date
         grouped['발주수량']=grouped['연결그룹'].map(merged.set_index('그룹')['발주수량'])
         grouped['연결 누적 입고수량']=grouped['연결그룹'].map(merged.set_index('그룹')['입고수량'])
-        grouped=grouped[['입고일','연결입고예정일','센터명','센터코드','SKU번호','SKU명','ME코드','발주수량','입고수량','연결 누적 입고수량','입고금액','원본행수','매칭방식','매칭상태','품목매입상태']]
+        grouped=grouped[['입고일','연결입고예정일','센터명','센터코드','SKU번호','SKU명','ME코드','발주수량','입고수량','연결 누적 입고수량','입고금액','원본행수','매칭방식','매칭상태','품목매입상태','연결그룹']]
         grouped=grouped.sort_values(['입고일','센터명','SKU명','ME코드'])
     else:
-        grouped=pd.DataFrame(columns=['입고일','연결입고예정일','센터명','센터코드','SKU번호','SKU명','ME코드','발주수량','입고수량','연결 누적 입고수량','입고금액','원본행수','매칭방식','매칭상태','품목매입상태'])
+        grouped=pd.DataFrame(columns=['입고일','연결입고예정일','센터명','센터코드','SKU번호','SKU명','ME코드','발주수량','입고수량','연결 누적 입고수량','입고금액','원본행수','매칭방식','매칭상태','품목매입상태','연결그룹'])
     # 미입고 발주에는 RAW 행이 없으므로 화면 표시용 행만 추가합니다.
     # 실제 입고일 필터와 무관하게 선택 센터·발주기간의 미입고를 표시합니다.
     missing_orders=orders_view[(orders_view['매입상태']=='미입고') & ~orders_view['그룹'].isin(filtered['연결그룹'].dropna())]
     if not missing_orders.empty:
         missing_rows=pd.DataFrame([
             {'입고일':None,'연결입고예정일':r['입고예정일'].date() if pd.notna(r['입고예정일']) else None,
-             '센터명':r['센터명'],'센터코드':'',
+             '센터명':r['센터명'],'센터코드':', '.join(sorted(set(centers.loc[centers['센터명']==r['센터명'],'센터코드']))),'연결그룹':r['그룹'],
              'SKU번호':', '.join(sorted(set().union(*(set(products.loc[products['ME코드']==me,'SKU ID']) for me in r['ME코드'].split(', '))))),
              'SKU명':r['품목명'],'ME코드':r['ME코드'],
              '발주수량':r['발주수량'],'입고수량':0,'연결 누적 입고수량':0,'입고금액':0,'원본행수':0,
              '매칭방식':'-','매칭상태':'실제 입고 없음','품목매입상태':'미입고'}
             for _,r in missing_orders.iterrows()],columns=grouped.columns)
         grouped=pd.concat([grouped,missing_rows],ignore_index=True)
-    def candidate_qty(r):
-        if r['매칭상태']=='발주 연결' or r['품목매입상태']=='미입고':return None
-        skus=set(str(r['SKU번호']).split(', '))
+    # 화면 분류만 변경: 기존 매입 판정 및 연결 로직 유지.
+    grouped['수량 차이']=grouped['연결 누적 입고수량']-grouped['발주수량']
+    order_index=merged.set_index('그룹')
+    grouped['발주금액']=grouped['연결그룹'].map(order_index['발주금액'])
+    grouped['금액 차이']=grouped['연결그룹'].map(order_index['금액차이'])
+    base_cols=['입고일','연결입고예정일','센터명','센터코드','SKU번호','ME코드','SKU명',
+               '발주수량','입고수량','수량 차이','입고금액','원본행수']
+    done=grouped[grouped['품목매입상태']=='매입 완료'].copy()
+    pending=grouped[grouped['품목매입상태'].isin(['미입고','발주 미연결'])].copy()
+    differences=grouped[~grouped['품목매입상태'].isin(['매입 완료','미입고','발주 미연결'])].copy()
+    def candidate_info(r):
+        skus=set(clean(r['SKU번호']).split(', '))-{''}
         matches=[it for it in items if it['센터명']==r['센터명'] and skus & it['SKU집합']]
-        return sum(it['발주수량'] for it in matches) if matches else None
-    grouped['동일 SKU 기간 발주수량(참고)']=grouped.apply(candidate_qty,axis=1) if not grouped.empty else pd.Series(dtype=float)
-    cols=list(grouped.columns); cols.remove('동일 SKU 기간 발주수량(참고)'); cols.insert(cols.index('발주수량')+1,'동일 SKU 기간 발주수량(참고)'); grouped=grouped[cols]
-    grouped['수량차이(연결 기준)']=grouped['연결 누적 입고수량']-grouped['발주수량']
-    cols=list(grouped.columns); cols.remove('수량차이(연결 기준)'); cols.insert(cols.index('연결 누적 입고수량')+1,'수량차이(연결 기준)'); grouped=grouped[cols]
-    st.caption('발주수량 및 연결 누적 입고수량은 발주 그룹 전체 기준으로 반복 표시되며 합산하지 않습니다. 미연결 행의 참고 발주수량은 동일 센터·SKU의 조회기간 합계이며 연결 확정값이 아닙니다.')
-    status_options_raw=sorted(grouped['품목매입상태'].dropna().unique().tolist())
-    selected_raw_statuses=st.multiselect(
-        '품목 매입상태 필터',
-        options=status_options_raw,
-        default=status_options_raw,
-        key='raw_item_status_filter',
-    )
-    grouped=grouped[grouped['품목매입상태'].isin(selected_raw_statuses)].copy()
-    st.caption(f'표시 RAW 금액 {grouped["입고금액"].sum():,.0f}원')
-    st.dataframe(grouped,hide_index=True,use_container_width=True)
-    st.caption('동일 센터·입고일·SKU명·ME코드의 RAW를 합산 표시합니다. 매입상태는 날짜 기준 연결 후 인접 입고예정일 간 수량·금액 일치 여부를 재검토하여 판단합니다. RAW 실제 입고일·품목 매입상태 필터는 표시 행에만 적용되며 매입상태 계산에 영향을 주지 않습니다. 미입고 품목은 실제 입고일이 없으므로 RAW 날짜 필터와 무관하게 선택 센터 및 발주기간 기준으로 표시합니다.')
+        day=pd.to_datetime(r['입고일'],errors='coerce')
+        candidates=[it for it in matches if pd.notna(day) and it['입고예정일']<=day and it['입고수량']<it['발주수량']]
+        dates=', '.join(sorted({it['입고예정일'].strftime('%Y-%m-%d') for it in candidates}))
+        return (sum(it['발주수량'] for it in matches) if matches else None, dates)
+    info=[candidate_info(r) for _,r in pending.iterrows()]
+    pending['동일 SKU 기간 발주수량(참고)']=[x[0] for x in info]
+    pending['추정 입고예정일']=[x[1] for x in info]
+    pending['품목매입상태']=pending['품목매입상태'].replace({'발주 미연결':'발주 외 입고(미연결)'})
+    pending=pending.sort_values(['센터명','SKU번호','ME코드','입고일'],na_position='first')
+    def show_detail(frame, cols):
+        st.caption(f'표시 {len(frame):,}행 · RAW 입고금액 {frame["입고금액"].sum():,.0f}원')
+        if frame.empty:
+            st.info('해당 품목 없음')
+            return
+        view=frame[cols].copy()
+        for col in ['입고일','연결입고예정일']:
+            view[col]=pd.to_datetime(view[col],errors='coerce').dt.strftime('%Y-%m-%d').fillna('—')
+        numeric=[c for c in ['발주수량','입고수량','수량 차이','입고금액','원본행수','발주금액','금액 차이','동일 SKU 기간 발주수량(참고)'] if c in view]
+        for c in numeric: view[c]=pd.to_numeric(view[c],errors='coerce')
+        def color_diff(v):
+            return 'color: #c62828' if pd.notna(v) and v<0 else 'color: #1565c0' if pd.notna(v) and v>0 else ''
+        styled=view.style.format({c:('{:+,.0f}' if c in ['수량 차이','금액 차이'] else '{:,.0f}') for c in numeric},na_rep='—')
+        for c in ['수량 차이','금액 차이']:
+            if c in view: styled=styled.applymap(color_diff,subset=[c])
+        st.dataframe(styled,hide_index=True,use_container_width=True,column_config={
+            'SKU명':st.column_config.TextColumn(width='large'),
+            '센터코드':st.column_config.TextColumn(width='small'),
+            'SKU번호':st.column_config.TextColumn(width='small'),
+            'ME코드':st.column_config.TextColumn(width='medium')})
+    a,b,c=st.tabs([f'매입완료 ({len(done):,})',f'미입고 · 발주 외 입고 ({len(pending):,})',f'수량 · 금액 차이 ({len(differences):,})'])
+    with a:
+        show_detail(done,base_cols)
+    with b:
+        st.caption('동일 센터·SKU 기준 정렬. 미연결 입고는 발주 외 입고 확정이 아니며, 추정 예정일은 미충족 발주 후보입니다.')
+        show_detail(pending,base_cols+['품목매입상태','동일 SKU 기간 발주수량(참고)','추정 입고예정일','매칭상태'])
+    with c:
+        mode=st.radio('차이 발생 유형',['전체','수량 차이만','금액 차이만','수량·금액 모두 차이'],horizontal=True,key='raw_diff_type')
+        q=differences['수량 차이'].abs()>0
+        m=differences['금액 차이'].abs()>0.5
+        if mode=='수량 차이만': differences=differences[q & ~m]
+        elif mode=='금액 차이만': differences=differences[~q & m]
+        elif mode=='수량·금액 모두 차이': differences=differences[q & m]
+        show_detail(differences,base_cols+['발주금액','금액 차이','품목매입상태'])
+    st.caption('수량 차이와 금액 차이는 연결 발주 그룹 전체 누적 기준입니다. 분할입고 시 발주수량 및 차이는 반복 표시되므로 합산하지 않습니다. 입고수량·입고금액은 표시 행의 실제 입고 기준입니다. 미연결 행의 발주수량 및 차이는 미확정으로 공란 표시합니다. 미입고는 RAW 날짜 필터와 무관하게 표시합니다. 탭 건수는 표시 행 기준입니다.')
+
 with t3:
     st.subheader('발주 미연결 / 센터·SKU 매핑 확인')
     issues=raw_view[raw_view['매칭상태']!='발주 연결'].copy()
