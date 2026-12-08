@@ -1,18 +1,35 @@
 """쿠팡 매입 확인 — pip install streamlit pandas openpyxl; streamlit run app_coupang_purchase.py"""
 import io
+import unicodedata
 from collections import defaultdict
 import pandas as pd
 import streamlit as st
 
 st.set_page_config(page_title='쿠팡 매입 확인',page_icon='📦',layout='wide')
 st.title('쿠팡 매입 확인')
-st.caption('버전 1208 · 표 높이 자동 조절 / 차이 강조 개선')
+st.caption('버전 1208 · 최종 연결 결과 기준 분류')
 st.caption('통합 서식 1개 업로드 · 원본 RAW 모든 행 합산 · 센터 및 SKU 매핑 검증 · 이력 저장 없음')
 
 def compact_dataframe(data, **kwargs):
     frame = data.data if not isinstance(data, pd.DataFrame) else data
     height = min(720, 38 + 35 * max(1, len(frame)) + 20)
-    st.dataframe(data, height=height, **kwargs)
+    def text_width(value):
+        return sum(14 if unicodedata.east_asian_width(ch) in ('W', 'F') else 8 for ch in str(value))
+    config = dict(kwargs.pop('column_config', {}) or {})
+    flexible = next((c for c in ('SKU명', '품목명', '제품명') if c in frame.columns), None)
+    for col in frame.columns:
+        if col == flexible or col in config:
+            continue
+        def display_value(v):
+            if pd.isna(v): return '—'
+            if isinstance(v, pd.Timestamp): return str(v)
+            if isinstance(v, (int, float)):
+                return f'{v:,.2f}'.rstrip('0').rstrip('.') if v % 1 else f'{v:,.0f}'
+            return str(v)
+        longest = max([text_width(col)] + [text_width(display_value(v)) for v in frame[col]])
+        config[col] = st.column_config.Column(width=max(48, longest + 28))
+    kwargs['use_container_width'] = True
+    st.dataframe(data, height=height, column_config=config, **kwargs)
 
 @st.cache_data(show_spinner=False)
 def load(raw):
@@ -182,7 +199,10 @@ receipt=pd.DataFrame(receipt_rows)
 # 같은 센터의 인접 입고예정일 사이에서만 후보를 찾고, 정확히 완료되는
 # 발주 수를 우선 최대화한 다음 원래 날짜 연결에서의 변경을 최소화합니다.
 def reconcile_receipts(receipt, items):
-    if receipt.empty or not items:
+    if receipt.empty:
+        return receipt
+    receipt['매칭방식']='미연결'
+    if not items:
         return receipt
     from itertools import product as iter_product
     import math
@@ -207,7 +227,8 @@ def reconcile_receipts(receipt, items):
         # 복수 ME 매핑도 실제 연결 그룹이 유일하면 검토
         # 같은 센터·SKU·실제 입고일의 RAW 행을 하나의 이동 단위로 취급합니다.
         blocks=[]
-        for (day,po),rows in part.groupby(['입고일','번호'],sort=True,dropna=False):
+        for block_key,rows in part.groupby(['입고일']+(['번호'] if '번호' in part.columns else []),sort=True,dropna=False):
+            day=rows['입고일'].iloc[0]
             idxs=list(rows.index)
             assigned=set(receipt.loc[idxs,'연결그룹'].dropna())
             if assigned-gids:continue
@@ -233,7 +254,8 @@ def reconcile_receipts(receipt, items):
             if original in targets:
                 j=targets.index(original)
                 if j not in choices:choices.append(j)
-            choices.append(-1)  # 미연결 허용
+            if original not in targets:
+                choices.append(-1)  # 기존 연결은 해제하지 않음
             options.append(choices)
         # 탐색 폭 제한: 지나치게 복잡한 조합은 기존 결과를 유지합니다.
         complexity=math.prod(map(len,options))
@@ -251,7 +273,7 @@ def reconcile_receipts(receipt, items):
             dist=sum(abs((b[0]-dates[j]).days) for j,b in zip(assign,blocks) if j>=0)
             unmatched=sum(b[2] for j,b in zip(assign,blocks) if j<0)
             price_error=sum(abs(asum[j]-qsum[j]*amount[j]/qty[j]) for j in range(len(targets)) if qty[j]>0)
-            return (complete,-unmatched,-changes,-over,-dist)
+            return (complete,-sum(abs(qsum[j]-qty[j]) for j in range(len(targets))),-unmatched,-changes,-over,-dist)
         baseline=quality(original_assignment)
         best=baseline;winner=None; ambiguous=False
         for choice in iter_product(*options):
@@ -291,6 +313,22 @@ def reconcile_receipts(receipt, items):
             receipt.loc[rows.index,'연결입고예정일']=it['입고예정일']
             receipt.loc[rows.index,'매칭상태']='발주 연결'
             receipt.loc[rows.index,'매칭방식']='동일 SKU 지연 입고 추정'
+    # 최종 잔량 대조: 같은 센터·SKU/ME의 미연결 입고를 부족 발주와 비교.
+    # 금액은 연결 조건이 아니라 연결 후 검증 항목입니다.
+    for (center,sku),part in receipt[(receipt['연결그룹'].isna()) & (receipt['센터후보'].map(len)==1) & (receipt['입고수량']>0)].groupby(['센터명','SKU번호']):
+        for day,rows in part.groupby('입고일'):
+            q=rows['입고수량'].sum()
+            mes=set(product_map.get(sku,[]))
+            candidates=[it for it in items if it['센터명']==center and (sku in it['SKU집합'] or mes.intersection(it['ME코드'].split(', '))) and 0 <= (day-it['입고예정일']).days <= 7]
+            outside=sales[(sales['센터명']==center)&sales['ME코드'].isin(mes)&sales['예정일'].between(day-pd.Timedelta(days=7),day)&~sales['예정일'].between(pd.Timestamp(order_start),pd.Timestamp(order_end))]
+            if not outside.empty: continue
+            exact=[it for it in candidates if abs(it['발주수량']-receipt.loc[receipt['연결그룹']==it['그룹'],'입고수량'].sum()-q)<0.00001]
+            if len(exact)!=1: continue
+            it=exact[0]
+            receipt.loc[rows.index,'연결그룹']=it['그룹']
+            receipt.loc[rows.index,'연결입고예정일']=it['입고예정일']
+            receipt.loc[rows.index,'매칭상태']='발주 연결'
+            receipt.loc[rows.index,'매칭방식']='잔여 수량 일치 연결'
     # 최초 계산 누적치는 재배정된 최종 결과로 재산출합니다.
     for it in items:
         group_rows=receipt[receipt['연결그룹']==it['그룹']]
@@ -350,7 +388,7 @@ with t1:
     st.subheader('품목별 발주 · 입고 차이')
     statuses=sorted(orders_view['매입상태'].dropna().unique())
     status_filter=st.multiselect('매입상태 필터',statuses,default=[s for s in statuses if s!='매입 완료'])
-    compact_dataframe(orders_view[orders_view['매입상태'].isin(status_filter)].drop(columns=['그룹']),hide_index=True,use_container_width=False)
+    compact_dataframe(orders_view[orders_view['매입상태'].isin(status_filter)].drop(columns=['그룹']),hide_index=True,use_container_width=True)
 with t2:
     st.subheader('① Sales Report 발주목록')
     st.metric('발주 총금액',f'{order_sum:,.0f}원')
@@ -360,7 +398,7 @@ with t2:
     # 발주 날짜별 원본을 별도로 표시하되 기간 전체 매입상태를 유지합니다.
     order_lines=selected_sales[selected_sales['예정일'].dt.date.isin(selected_order_dates)].copy()
     if center!='전체 센터':order_lines=order_lines[order_lines['센터명']==center]
-    compact_dataframe(order_lines[['예정일','센터명','ME코드','제품명','발주수량','발주금액']].rename(columns={'예정일':'입고예정일','제품명':'품목명'}),hide_index=True,use_container_width=False)
+    compact_dataframe(order_lines[['예정일','센터명','ME코드','제품명','발주수량','발주금액']].rename(columns={'예정일':'입고예정일','제품명':'품목명'}),hide_index=True,use_container_width=True)
     st.caption(f'표시 발주금액 {order_lines["발주금액"].sum():,.0f}원 / 선택 센터 기간 전체 {order_sum:,.0f}원')
     st.subheader('② RAW 실제 입고 상세내역')
     st.metric('기간 RAW 전체 입고금액',f'{raw_sum:,.0f}원')
@@ -425,10 +463,6 @@ with t2:
     pending['동일 SKU 기간 발주수량(참고)']=[x[0] for x in info]
     pending['추정 입고예정일']=[x[1] for x in info]
     pending['품목매입상태']=pending['품목매입상태'].replace({'발주 미연결':'발주 외 입고(미연결)'})
-    delayed=grouped[(grouped['품목매입상태']=='매입 완료') & (pd.to_datetime(grouped['입고일'],errors='coerce')>pd.to_datetime(grouped['연결입고예정일'],errors='coerce'))].copy()
-    delayed['품목매입상태']='연결 완료(지연입고)'
-    delayed['동일 SKU 기간 발주수량(참고)']=None
-    delayed['추정 입고예정일']=''
     pending=pending.sort_values(['센터명','SKU번호','ME코드','입고일'],na_position='first')
     def show_detail(frame, cols):
         st.caption(f'표시 {len(frame):,}행 · RAW 입고금액 {frame["입고금액"].sum():,.0f}원')
@@ -458,16 +492,13 @@ with t2:
             def price_styles(col):
                 return ['color: #c62828; font-weight: 600' if pd.notna(v) and abs(v)>0.000001 else '' for v in price_diff.reindex(col.index)]
             styled=styled.apply(price_styles,subset=['입고단가'])
-        compact_dataframe(styled,hide_index=True,use_container_width=False)
+        compact_dataframe(styled,hide_index=True,use_container_width=True)
     a,b,c=st.tabs([f'매입완료 ({len(done):,})',f'미입고 · 발주 외 입고 ({len(pending):,})',f'수량 · 금액 차이 ({len(differences):,})'])
     with a:
         show_detail(done,base_cols)
     with b:
         st.caption('동일 센터·SKU 기준 정렬. 미연결 입고는 발주 외 입고 확정이 아니며, 추정 예정일은 미충족 발주 후보입니다.')
         show_detail(pending,base_cols+['품목매입상태','동일 SKU 기간 발주수량(참고)','추정 입고예정일','매칭상태'])
-        st.markdown('#### 지연입고 연결 완료 (참고)')
-        st.caption('매입완료 탭에도 포함된 참고 내역이며 미입고 건수 및 금액에 합산하지 않습니다.')
-        show_detail(delayed,base_cols+['품목매입상태','매칭방식'])
     with c:
         mode=st.radio('차이 발생 유형',['전체','수량 차이만','금액 차이만','수량·금액 모두 차이'],horizontal=True,key='raw_diff_type')
         q=differences['수량 차이'].abs()>0
@@ -475,7 +506,7 @@ with t2:
         if mode=='수량 차이만': differences=differences[q & ~m]
         elif mode=='금액 차이만': differences=differences[~q & m]
         elif mode=='수량·금액 모두 차이': differences=differences[q & m]
-        show_detail(differences,base_cols[:-2]+['발주단가','입고단가','발주금액','입고금액','금액 차이','품목매입상태','매칭방식'])
+        show_detail(differences,base_cols[:-2]+['발주단가','입고단가','발주금액','입고금액','금액 차이','품목매입상태','매칭상태','매칭방식'])
         st.caption('발주단가는 연결 발주 그룹 전체 기준, 입고단가는 표시 행의 실제 입고금액 ÷ 입고수량 기준입니다. 수량이 0이면 단가는 공란으로 표시합니다.')
     st.caption('수량 차이와 금액 차이는 연결 발주 그룹 전체 누적 기준입니다. 분할입고 시 발주수량 및 차이는 반복 표시되므로 합산하지 않습니다. 입고수량·입고금액은 표시 행의 실제 입고 기준입니다. 미연결 행의 발주수량 및 차이는 미확정으로 공란 표시합니다. 미입고는 RAW 날짜 필터와 무관하게 표시합니다. 탭 건수는 표시 행 기준입니다.')
 
@@ -483,7 +514,7 @@ with t3:
     st.subheader('발주 미연결 / 센터·SKU 매핑 확인')
     issues=raw_view[raw_view['매칭상태']!='발주 연결'].copy()
     st.metric('미연결 RAW 입고금액',f'{issues["입고금액"].sum():,.0f}원')
-    compact_dataframe(issues[['입고/반출시각','센터코드','센터명','SKU명','입고수량','입고금액','매칭상태']],hide_index=True,use_container_width=False)
+    compact_dataframe(issues[['입고/반출시각','센터코드','센터명','SKU명','입고수량','입고금액','매칭상태']],hide_index=True,use_container_width=True)
     st.caption('입고가 발주 조회기간보다 이전 발주에 속하는 경우도 미연결로 나타날 수 있습니다. 이를 곧바로 발주 외 입고로 확정하지 않습니다.')
 
 buf=io.BytesIO()
