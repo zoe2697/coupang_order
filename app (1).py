@@ -420,6 +420,7 @@ q3.metric('전체 수량 차이 (RAW − 발주)',f'{qty_diff:+,.0f} EA' if qty_
 st.caption(f'발주 미연결 RAW 수량 {raw_qty-matched_qty:,.0f} EA · 수량은 RAW 원본의 부호를 유지하여 합산하며, 반출이 포함될 수 있습니다.')
 st.caption(f'발주 미연결 RAW 금액 {unmatched_sum:,.0f}원 · 기간 차이에는 이전 발주 지연 입고, 반출, 다른 발주 건이 포함될 수 있으므로 품목별 대조가 필요합니다.')
 
+verification_slot=st.empty()
 t1,t2=st.tabs(['① 매입 현황','② 매핑 검증'])
 with t1:
     st.subheader('발주 · 입고 차이')
@@ -432,49 +433,52 @@ with t1:
         return ', '.join(dict.fromkeys(x for x in values.map(clean) if x))
     def date_join(values):
         return ', '.join(sorted({pd.Timestamp(v).strftime('%Y-%m-%d') for v in values if pd.notna(v)}))
-    cols=['입고일','연결입고예정일','센터명','센터코드','SKU번호','SKU명','ME코드','발주수량','입고수량','연결 누적 입고수량','입고금액','원본행수','매칭방식','매칭상태','품목매입상태','연결그룹']
-    selected_groups=filtered['연결그룹'].dropna().unique()
-    linked=raw_view[raw_view['연결그룹'].isin(selected_groups)].copy()
-    unlinked=filtered[filtered['연결그룹'].isna()].copy()
-    linked=linked[linked['매핑검증사유']=='']
-    unlinked=unlinked[unlinked['매핑검증사유']=='']
-    rows=[]
-    order_index=merged.set_index('그룹')
-    for gid,g in linked.groupby('연결그룹'):
-        o=order_index.loc[gid]
-        rows.append({'입고일':date_join(g['입고일']),'연결입고예정일':o['입고예정일'].strftime('%Y-%m-%d'),
-            '센터명':o['센터명'],'센터코드':unique_join(g['센터코드']),'SKU번호':unique_join(g['SKU번호']),
-            'SKU명':unique_join(g['SKU명']),'ME코드':o['ME코드'],'발주수량':o['발주수량'],
-            '입고수량':g['입고수량'].sum(),'연결 누적 입고수량':o['입고수량'],'입고금액':g['입고금액'].sum(),
-            '원본행수':len(g),'매칭방식':unique_join(g['매칭방식']),'매칭상태':'발주 연결','품목매입상태':o['매입상태'],'연결그룹':gid})
-    for _,g in unlinked.groupby(['입고일','센터명','센터코드','SKU번호','SKU명','ME코드'],dropna=False):
-        r=g.iloc[0]; rows.append({**{c:r[c] for c in ['센터명','센터코드','SKU번호','SKU명','ME코드']},
-            '입고일':date_join(g['입고일']),'연결입고예정일':'','입고수량':g['입고수량'].sum(),'입고금액':g['입고금액'].sum(),
-            '원본행수':len(g),'매칭방식':unique_join(g['매칭방식']),'매칭상태':unique_join(g['매칭상태']), '품목매입상태':'발주 미연결'})
-    grouped=pd.DataFrame(rows,columns=cols)
-    for c in ['발주수량','입고수량','연결 누적 입고수량','입고금액']:
-        grouped[c]=pd.to_numeric(grouped[c],errors='coerce')
-    # 미입고 발주에는 RAW 행이 없으므로 화면 표시용 행만 추가합니다.
-    # 실제 입고일 필터와 무관하게 선택 센터·발주기간의 미입고를 표시합니다.
-    missing_orders=orders_view[(orders_view['매입상태']=='미입고') & ~orders_view['그룹'].isin(raw_view['연결그룹'].dropna())]
-    if not missing_orders.empty:
-        missing_rows=pd.DataFrame([
-            {'입고일':None,'연결입고예정일':r['입고예정일'].strftime('%Y-%m-%d') if pd.notna(r['입고예정일']) else None,
-             '센터명':r['센터명'],'센터코드':', '.join(sorted(set(centers.loc[centers['센터명']==r['센터명'],'센터코드']))),'연결그룹':r['그룹'],
-             'SKU번호':', '.join(sorted(set().union(*(set(products.loc[products['ME코드']==me,'SKU ID']) for me in r['ME코드'].split(', '))))),
-             'SKU명':r['품목명'],'ME코드':r['ME코드'],
-             '발주수량':r['발주수량'],'입고수량':0,'연결 누적 입고수량':0,'입고금액':0,'원본행수':0,
-             '매칭방식':'-','매칭상태':'실제 입고 없음','품목매입상태':'미입고'}
-            for _,r in missing_orders.iterrows()],columns=grouped.columns)
-        grouped=pd.concat([grouped,missing_rows],ignore_index=True)
-    # 화면 분류만 변경: 기존 매입 판정 및 연결 로직 유지.
-    grouped['수량 차이']=grouped['연결 누적 입고수량']-grouped['발주수량']
-    order_index=merged.set_index('그룹')
-    grouped['발주금액']=grouped['연결그룹'].map(order_index['발주금액'])
-    grouped['금액 차이']=grouped['연결그룹'].map(order_index['금액차이'])
-    grouped['발주단가']=grouped['발주금액'].div(grouped['발주수량'].where(grouped['발주수량']!=0))
-    grouped['입고단가']=grouped['입고금액'].div(grouped['입고수량'].where(grouped['입고수량']!=0))
-    grouped['단가 차이']=grouped['입고단가']-grouped['발주단가']
+    def build_grouped(filtered):
+        cols=['입고일','연결입고예정일','센터명','센터코드','SKU번호','SKU명','ME코드','발주수량','입고수량','연결 누적 입고수량','입고금액','원본행수','매칭방식','매칭상태','품목매입상태','연결그룹']
+        selected_groups=filtered['연결그룹'].dropna().unique()
+        linked=raw_view[raw_view['연결그룹'].isin(selected_groups)].copy()
+        unlinked=filtered[filtered['연결그룹'].isna()].copy()
+        linked=linked[linked['매핑검증사유']=='']
+        unlinked=unlinked[unlinked['매핑검증사유']=='']
+        rows=[]
+        order_index=merged.set_index('그룹')
+        for gid,g in linked.groupby('연결그룹'):
+            o=order_index.loc[gid]
+            rows.append({'입고일':date_join(g['입고일']),'연결입고예정일':o['입고예정일'].strftime('%Y-%m-%d'),
+                '센터명':o['센터명'],'센터코드':unique_join(g['센터코드']),'SKU번호':unique_join(g['SKU번호']),
+                'SKU명':unique_join(g['SKU명']),'ME코드':o['ME코드'],'발주수량':o['발주수량'],
+                '입고수량':g['입고수량'].sum(),'연결 누적 입고수량':o['입고수량'],'입고금액':g['입고금액'].sum(),
+                '원본행수':len(g),'매칭방식':unique_join(g['매칭방식']),'매칭상태':'발주 연결','품목매입상태':o['매입상태'],'연결그룹':gid})
+        for _,g in unlinked.groupby(['입고일','센터명','센터코드','SKU번호','SKU명','ME코드'],dropna=False):
+            r=g.iloc[0]; rows.append({**{c:r[c] for c in ['센터명','센터코드','SKU번호','SKU명','ME코드']},
+                '입고일':date_join(g['입고일']),'연결입고예정일':'','입고수량':g['입고수량'].sum(),'입고금액':g['입고금액'].sum(),
+                '원본행수':len(g),'매칭방식':unique_join(g['매칭방식']),'매칭상태':unique_join(g['매칭상태']), '품목매입상태':'발주 미연결'})
+        grouped=pd.DataFrame(rows,columns=cols)
+        for c in ['발주수량','입고수량','연결 누적 입고수량','입고금액']:
+            grouped[c]=pd.to_numeric(grouped[c],errors='coerce')
+        # 미입고 발주에는 RAW 행이 없으므로 화면 표시용 행만 추가합니다.
+        # 실제 입고일 필터와 무관하게 선택 센터·발주기간의 미입고를 표시합니다.
+        missing_orders=orders_view[(orders_view['매입상태']=='미입고') & ~orders_view['그룹'].isin(raw_view['연결그룹'].dropna())]
+        if not missing_orders.empty:
+            missing_rows=pd.DataFrame([
+                {'입고일':None,'연결입고예정일':r['입고예정일'].strftime('%Y-%m-%d') if pd.notna(r['입고예정일']) else None,
+                 '센터명':r['센터명'],'센터코드':', '.join(sorted(set(centers.loc[centers['센터명']==r['센터명'],'센터코드']))),'연결그룹':r['그룹'],
+                 'SKU번호':', '.join(sorted(set().union(*(set(products.loc[products['ME코드']==me,'SKU ID']) for me in r['ME코드'].split(', '))))),
+                 'SKU명':r['품목명'],'ME코드':r['ME코드'],
+                 '발주수량':r['발주수량'],'입고수량':0,'연결 누적 입고수량':0,'입고금액':0,'원본행수':0,
+                 '매칭방식':'-','매칭상태':'실제 입고 없음','품목매입상태':'미입고'}
+                for _,r in missing_orders.iterrows()],columns=grouped.columns)
+            grouped=pd.concat([grouped,missing_rows],ignore_index=True)
+        # 화면 분류만 변경: 기존 매입 판정 및 연결 로직 유지.
+        grouped['수량 차이']=grouped['연결 누적 입고수량']-grouped['발주수량']
+        order_index=merged.set_index('그룹')
+        grouped['발주금액']=grouped['연결그룹'].map(order_index['발주금액'])
+        grouped['금액 차이']=grouped['연결그룹'].map(order_index['금액차이'])
+        grouped['발주단가']=grouped['발주금액'].div(grouped['발주수량'].where(grouped['발주수량']!=0))
+        grouped['입고단가']=grouped['입고금액'].div(grouped['입고수량'].where(grouped['입고수량']!=0))
+        grouped['단가 차이']=grouped['입고단가']-grouped['발주단가']
+        return grouped
+    grouped=build_grouped(filtered)
     base_cols=['입고일','연결입고예정일','센터명','ME코드','SKU명',
                '발주수량','입고수량','수량 차이','입고단가','입고금액']
     done=grouped[grouped['품목매입상태']=='매입 완료'].copy()
@@ -546,6 +550,40 @@ with t1:
     quantity_issues=exceptions[~amount_mask].copy()
     assert not set(amount_only.index) & set(quantity_issues.index)
     assert len(amount_only)+len(quantity_issues)==len(exceptions)
+    # 검증은 상세 날짜/상태 필터와 무관하게 상단과 동일한 기간·센터 범위로 계산.
+    full_grouped=build_grouped(raw_view)
+    full_exceptions=full_grouped[~full_grouped['품목매입상태'].isin(['매입 완료','매핑 확인 필요'])].copy()
+    full_exceptions=full_exceptions[~(full_exceptions['품목매입상태'].eq('발주 미연결') & full_exceptions['ME코드'].fillna('').eq(''))]
+    full_amount_mask=full_exceptions['품목매입상태'].eq('금액 확인 필요') & full_exceptions['수량 차이'].eq(0)
+    def diff_totals(frame):
+        return tuple(float(pd.to_numeric(frame[c],errors='coerce').sum()) for c in ['수량 차이','금액 차이'])
+    aq,aa=diff_totals(full_exceptions[full_amount_mask])
+    qq,qa=diff_totals(full_exceptions[~full_amount_mask])
+    dq,da=aq+qq,aa+qa
+    tq,ta=float(qty_diff),float(raw_sum-order_sum)
+    vq,va=tq-dq,ta-da
+    with verification_slot.container():
+        st.subheader('발주 · 입고 차이 검증')
+        verification=pd.DataFrame([
+            ['금액 차이 탭 합계',aq,aa],['수량 차이 탭 합계',qq,qa],
+            ['상세 분석 합계',dq,da],['전체 발주·입고 차이',tq,ta],['검증 차이',vq,va]],
+            columns=['구분','수량 차이(EA)','금액 차이(원)'])
+        def verify_style(row):
+            return ['font-weight: 700; background-color: rgba(128,128,128,0.12)' if row.name in (2,4) else '' for _ in row]
+        def verify_fmt(v):
+            return f'{v:+,.2f}'.rstrip('0').rstrip('.') if abs(v)>1e-6 else '0'
+        styled=verification.style.format({c:verify_fmt for c in verification.columns[1:]}).apply(verify_style,axis=1)
+        compact_dataframe(styled,hide_index=True,use_container_width=True)
+        unresolved=int(full_exceptions[['수량 차이','금액 차이']].isna().any(axis=1).sum())
+        mapping_pending=bool(orders_view['그룹'].isin(review_groups).any() or (raw_view['매핑검증사유']!='').any())
+        if abs(vq)<1e-6 and abs(va)<1e-6:
+            if unresolved or mapping_pending:
+                st.warning('합계는 일치하지만 매핑 또는 발주 연결 미확정 건이 남아 있습니다.')
+            else:
+                st.success('검증 완료 — 전체 차이와 상세 분석 합계가 일치합니다.')
+        else:
+            st.warning(f'검증 필요 — 미반영 수량 차이 {verify_fmt(vq)} EA / 금액 차이 {verify_fmt(va)}원. 매핑 및 발주 연결 상태를 확인해 주세요.')
+        st.caption('상단과 동일한 기간·센터 기준입니다. 상세 입고일 및 매입상태 필터는 반영하지 않으며, 차이 미확정 행은 합계에서 제외합니다.')
     detail_cols=['품목매입상태']+base_cols[:-2]+['발주단가','입고단가','발주금액','입고금액','금액 차이','매칭상태','매칭방식']
     a,b,c=st.tabs([f'매입완료 ({len(done):,})',f'금액 차이 ({len(amount_only):,})',f'수량 차이 ({len(quantity_issues):,})'])
     with a:
