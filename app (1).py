@@ -334,6 +334,17 @@ m1.metric('기간 발주 총금액',f'{order_sum:,.0f}원')
 m2.metric('기간 RAW 전체 입고금액',f'{raw_sum:,.0f}원')
 m3.metric('전체 금액 차이 (RAW − 발주)',f'{raw_sum-order_sum:+,.0f}원')
 m4.metric('발주 연결 입고금액',f'{matched_sum:,.0f}원')
+# 수량 요약: 금액 요약과 동일한 센터 및 조회기간 기준 (표시 필터 적용 전).
+order_qty=orders_view['발주수량'].sum()
+raw_qty=raw_view['입고수량'].sum()
+matched_qty=raw_view.loc[raw_view['매칭상태']=='발주 연결','입고수량'].sum()
+qty_diff=raw_qty-order_qty
+q1,q2,q3,q4=st.columns(4)
+q1.metric('기간 발주 총수량',f'{order_qty:,.0f} EA')
+q2.metric('기간 RAW 전체 입고수량',f'{raw_qty:,.0f} EA')
+q3.metric('전체 수량 차이 (RAW − 발주)',f'{qty_diff:+,.0f} EA' if qty_diff else '0 EA')
+q4.metric('발주 연결 입고수량',f'{matched_qty:,.0f} EA')
+st.caption(f'발주 미연결 RAW 수량 {raw_qty-matched_qty:,.0f} EA · 수량은 RAW 원본의 부호를 유지하여 합산하며, 반출이 포함될 수 있습니다.')
 st.caption(f'발주 미연결 RAW 금액 {unmatched_sum:,.0f}원 · 기간 차이에는 이전 발주 지연 입고, 반출, 다른 발주 건이 포함될 수 있으므로 품목별 대조가 필요합니다.')
 
 t1,t2,t3=st.tabs(['① 기간별 매입 현황','② 센터별 발주 · RAW 상세','③ 매핑 검증'])
