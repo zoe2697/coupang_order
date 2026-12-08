@@ -475,7 +475,7 @@ with t1:
     grouped['발주단가']=grouped['발주금액'].div(grouped['발주수량'].where(grouped['발주수량']!=0))
     grouped['입고단가']=grouped['입고금액'].div(grouped['입고수량'].where(grouped['입고수량']!=0))
     grouped['단가 차이']=grouped['입고단가']-grouped['발주단가']
-    base_cols=['입고일','연결입고예정일','센터명','센터코드','ME코드','SKU명',
+    base_cols=['입고일','연결입고예정일','센터명','ME코드','SKU명',
                '발주수량','입고수량','수량 차이','입고단가','입고금액']
     done=grouped[grouped['품목매입상태']=='매입 완료'].copy()
     pending=grouped[grouped['품목매입상태'].isin(['미입고','발주 미연결'])].copy()
