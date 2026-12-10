@@ -35,10 +35,10 @@ def compact_dataframe(data, **kwargs):
 @st.cache_data(show_spinner=False)
 def load(raw):
     xl=pd.ExcelFile(io.BytesIO(raw))
-    required=['RAW','Sales Report (Coupang)','센터 참조','상품매핑관리']
+    required=['RAW_입고상세내역','Sales Report (Coupang)','센터 참조','상품매핑관리']
     missing=set(required)-set(xl.sheet_names)
     if missing: raise ValueError('필수 시트 누락: '+', '.join(sorted(missing)))
-    raw_df=pd.read_excel(xl,'RAW',dtype={'SKU번호':str,'물류센터':str})
+    raw_df=pd.read_excel(xl,'RAW_입고상세내역',dtype={'SKU번호':str,'물류센터':str})
     sales=pd.read_excel(xl,'Sales Report (Coupang)',dtype={'제품코드':str,'점포':str})
     centers=pd.read_excel(xl,'센터 참조',header=None,usecols='A:B',names=['센터코드','센터명'],dtype=str)
     products=pd.read_excel(xl,'상품매핑관리',dtype={'SKU ID':str,'ME코드':str})
@@ -58,11 +58,11 @@ def center_key(v):
 
 file=st.file_uploader('업데이트한 통합 엑셀 파일 업로드',type=['xlsx'])
 if file is None:
-    st.info('RAW / Sales Report (Coupang) / 센터 참조 / 상품매핑관리 시트가 있는 파일을 업로드해 주세요.')
+    st.info('RAW_입고상세내역 / Sales Report (Coupang) / 센터 참조 / 상품매핑관리 시트가 있는 파일을 업로드해 주세요.')
     st.stop()
 try:
     raw,sales,centers,products=load(file.getvalue())
-    for sheet,df,cols in [('RAW',raw,['SKU번호','물류센터','입고/반출시각','수량','총공급가액']),('Sales Report',sales,['Date','점포','제품코드','수량','Total Amount']),('상품매핑관리',products,['SKU ID','ME코드'])]:
+    for sheet,df,cols in [('RAW_입고상세내역',raw,['SKU번호','물류센터','입고/반출시각','수량','총공급가액']),('Sales Report',sales,['Date','점포','제품코드','수량','Total Amount']),('상품매핑관리',products,['SKU ID','ME코드'])]:
         absent=set(cols)-set(df.columns)
         if absent:raise ValueError(f'{sheet}: 열 누락 {sorted(absent)}')
 except Exception as e:
